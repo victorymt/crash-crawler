@@ -149,6 +149,126 @@ test("newapi auto-detection refreshes modern access-token sessions", async () =>
   }
 });
 
+test("newapi auto-detection reads the logged-in page token", async () => {
+  const originalChrome = globalThis.chrome;
+  const originalFetch = globalThis.fetch;
+  const requestedPaths = [];
+  let authHeaders = null;
+
+  globalThis.chrome = {
+    permissions: { async contains() { return true; } },
+    tabs: {
+      async query() {
+        return [{ id: 7, url: "https://relay.example.test/console" }];
+      }
+    },
+    scripting: {
+      async executeScript({ target }) {
+        assert.equal(target.tabId, 7);
+        return [{ result: JSON.stringify({ id: 42, token: "page-token" }) }];
+      }
+    }
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    requestedPaths.push(parsed.pathname);
+    if (parsed.pathname === "/api/user/self" && !options.headers?.Authorization) {
+      return jsonResponse(url, { success: false, message: "unauthorized" }, 401);
+    }
+    if (parsed.pathname === "/api/user/self") {
+      authHeaders = options.headers;
+      return newApiSelfResponse(url);
+    }
+    if (parsed.pathname === "/api/status") {
+      return jsonResponse(url, { success: true, data: { system_name: "New API" } });
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+
+  try {
+    const { detectProvider } = await import(`../extension/src/providers/index.js?newapi-page-token=${Date.now()}`);
+    const detected = await detectProvider({
+      id: "page-token-newapi",
+      name: "Page Token New API",
+      type: "page",
+      targetUrl: "https://relay.example.test/console",
+      enabled: true,
+      secondaryUrls: []
+    }, { tabPolicy: "reuse-open-tabs" });
+
+    assert.equal(detected.type, "newapi");
+    assert.equal(detected.snapshot.url, "https://relay.example.test/console");
+    assert.deepEqual(requestedPaths, ["/api/user/self", "/api/status", "/api/user/self"]);
+    assert.equal(authHeaders.Authorization, "Bearer page-token");
+    assert.equal(authHeaders["New-Api-User"], "42");
+  } finally {
+    globalThis.chrome = originalChrome;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("newapi auto-detection falls back to the page cookie session", async () => {
+  const originalChrome = globalThis.chrome;
+  const originalFetch = globalThis.fetch;
+  const requestedPaths = [];
+
+  globalThis.chrome = {
+    permissions: { async contains() { return true; } },
+    tabs: {
+      async query() {
+        return [{ id: 7, url: "https://relay.example.test/console" }];
+      }
+    },
+    scripting: {
+      async executeScript({ func, args }) {
+        const source = String(func);
+        if (args?.[0] === "user") return [{ result: "" }];
+        assert.match(source, /fetch\("\/api\/user\/self"/);
+        return [{ result: {
+          ok: true,
+          payload: {
+            success: true,
+            data: { username: "cookie-user", quota: 2500000, used_quota: 500000 }
+          }
+        } }];
+      }
+    }
+  };
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url));
+    requestedPaths.push(parsed.pathname);
+    if (parsed.pathname === "/api/user/self") {
+      return jsonResponse(url, { success: false, message: "unauthorized" }, 401);
+    }
+    if (parsed.pathname === "/api/status") {
+      return jsonResponse(url, { success: true, data: { system_name: "New API" } });
+    }
+    if (parsed.pathname === "/api/user/auth/refresh") {
+      return jsonResponse(url, null, 404);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+
+  try {
+    const { detectProvider } = await import(`../extension/src/providers/index.js?newapi-cookie=${Date.now()}`);
+    const detected = await detectProvider({
+      id: "cookie-newapi",
+      name: "Cookie New API",
+      type: "page",
+      targetUrl: "https://relay.example.test/console",
+      enabled: true,
+      secondaryUrls: []
+    }, { tabPolicy: "reuse-open-tabs" });
+
+    assert.equal(detected.type, "newapi");
+    assert.equal(detected.snapshot.metrics.some((item) => item.value === "cookie-user"), true);
+    assert.deepEqual(requestedPaths, ["/api/user/self", "/api/status"]);
+  } finally {
+    globalThis.chrome = originalChrome;
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("newapi page fallback does not treat dashboard API-key text as login", async () => {
   const originalChrome = globalThis.chrome;
   const originalFetch = globalThis.fetch;

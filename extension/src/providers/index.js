@@ -191,13 +191,6 @@ async function refreshNewApiSession(url) {
   });
 }
 
-function isNewApiStatusPayload(payload) {
-  const data = payload?.data;
-  if (!data || typeof data !== "object") return false;
-  return ["system_name", "quota_per_unit", "version", "start_time"]
-    .some((key) => Object.hasOwn(data, key));
-}
-
 async function fetchSub2ApiJson(url, token, providerName = "Sub2API") {
   return requestWithTimeout(url, {
     credentials: "include",
@@ -779,6 +772,94 @@ async function readTabLocalStorageKey(tabId, key) {
   } catch {
     return "";
   }
+}
+
+async function matchingOpenTabs(config, context) {
+  const browser = globalThis.chrome;
+  if (!browser?.tabs?.query || context?.tabPolicy === TAB_POLICIES.API_ONLY) return [];
+
+  let tabs;
+  try {
+    const target = new URL(config.targetUrl);
+    tabs = await browser.tabs.query({ url: `${target.origin}/*` });
+  } catch {
+    return [];
+  }
+
+  const target = new URL(config.targetUrl);
+  return [...tabs]
+    .filter((tab) => tab.id != null && tab.url)
+    .sort((left, right) => tabMatchScore(right.url, target) - tabMatchScore(left.url, target));
+}
+
+async function newApiAuthHeadersFromOpenTab(config, context) {
+  const browser = globalThis.chrome;
+  if (!browser?.scripting?.executeScript) return null;
+  const ranked = await matchingOpenTabs(config, context);
+  for (const tab of ranked) {
+    const serializedUser = await readTabLocalStorageKey(tab.id, "user");
+    if (!serializedUser) continue;
+    try {
+      const user = JSON.parse(serializedUser);
+      const token = String(user?.token || user?.access_token || "").trim().slice(0, 8192);
+      if (!token) continue;
+      const userId = user?.id ?? user?.user_id ?? user?.user?.id;
+      return {
+        Authorization: `Bearer ${token}`,
+        ...(userId == null || userId === ""
+          ? {}
+          : { "New-Api-User": String(userId).slice(0, 128) })
+      };
+    } catch {
+      // Ignore malformed page state and continue with another open tab.
+    }
+  }
+  return null;
+}
+
+async function fetchNewApiSelfFromOpenTab(config, context) {
+  const browser = globalThis.chrome;
+  if (!browser?.scripting?.executeScript) return null;
+  const ranked = await matchingOpenTabs(config, context);
+  for (const tab of ranked) {
+    try {
+      const [{ result } = {}] = await executeScriptWithFrameRetry({
+        target: { tabId: tab.id },
+        func: async () => {
+          try {
+            let user = null;
+            try {
+              user = JSON.parse(window.localStorage.getItem("user") || "null");
+            } catch {
+              user = null;
+            }
+            const token = String(user?.token || user?.access_token || "").trim();
+            const userId = user?.id ?? user?.user_id ?? user?.user?.id;
+            const headers = { Accept: "application/json" };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            if (userId != null && userId !== "") headers["New-Api-User"] = String(userId);
+            const response = await fetch("/api/user/self", {
+              credentials: "include",
+              headers
+            });
+            let payload = null;
+            try {
+              payload = await response.json();
+            } catch {
+              payload = null;
+            }
+            return { ok: response.ok, payload };
+          } catch {
+            return null;
+          }
+        }
+      });
+      if (result?.ok && isNewApiSelfPayload(result.payload)) return result.payload;
+    } catch {
+      // A tab may navigate while its page context is being inspected.
+    }
+  }
+  return null;
 }
 
 async function readTabProviderAuthSession(tabId, config) {
@@ -1459,7 +1540,17 @@ function sameOriginUrl(config, path) {
   return parsed.href;
 }
 
-async function collectNewApiViaApi(config, { probe = false } = {}) {
+function newApiPageUrl(config) {
+  const parsed = new URL(config.targetUrl);
+  if (parsed.pathname && parsed.pathname !== "/" && !parsed.pathname.startsWith("/api/")) {
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.href;
+  }
+  return sameOriginUrl(config, "/dashboard");
+}
+
+async function collectNewApiViaApi(config, { probe = false, context = null } = {}) {
   const selfUrl = sameOriginUrl(config, "/api/user/self");
   let payload;
   try {
@@ -1471,29 +1562,47 @@ async function collectNewApiViaApi(config, { probe = false } = {}) {
     }
     if (probe) {
       try {
-        const status = await fetchNewApiJson(sameOriginUrl(config, "/api/status"));
-        if (!isNewApiStatusPayload(status)) return null;
+        // The status endpoint is only a cheap hint. The authenticated
+        // /api/user/self response is authoritative across NewAPI variants.
+        await fetchNewApiJson(sameOriginUrl(config, "/api/status"));
       } catch {
-        return null;
+        // Continue with the page session; the status request may be blocked
+        // by cross-origin policy even when the open tab is fully logged in.
       }
     }
-    const sessionHeaders = await refreshNewApiSession(selfUrl);
-    if (!sessionHeaders) {
-      if (probe) return null;
-      throw new NotLoggedInError(`Current browser is not logged in to ${config.name}`);
+    // New API keeps the current user's bearer token in localStorage. This is
+    // the normal auth path for pages such as /console; the refresh endpoint
+    // is only a fallback for deployments that expose it.
+    let authHeaders = await newApiAuthHeadersFromOpenTab(config, context);
+    if (authHeaders) {
+      try {
+        payload = await fetchNewApiJson(selfUrl, { headers: authHeaders });
+      } catch (retryError) {
+        if (!(retryError instanceof NotLoggedInError)) throw retryError;
+      }
     }
-    try {
-      payload = await fetchNewApiJson(selfUrl, { headers: sessionHeaders });
-    } catch (retryError) {
-      if (probe && retryError instanceof NotLoggedInError) return null;
-      if (retryError instanceof NotLoggedInError) {
+    if (!payload) {
+      payload = await fetchNewApiSelfFromOpenTab(config, context);
+    }
+    if (!payload) {
+      const sessionHeaders = await refreshNewApiSession(selfUrl);
+      if (!sessionHeaders) {
+        if (probe) return null;
         throw new NotLoggedInError(`Current browser is not logged in to ${config.name}`);
       }
-      throw retryError;
+      try {
+        payload = await fetchNewApiJson(selfUrl, { headers: sessionHeaders });
+      } catch (retryError) {
+        if (probe && retryError instanceof NotLoggedInError) return null;
+        if (retryError instanceof NotLoggedInError) {
+          throw new NotLoggedInError(`Current browser is not logged in to ${config.name}`);
+        }
+        throw retryError;
+      }
     }
   }
   if (!payload || !isNewApiSelfPayload(payload)) return null;
-  return newApiSnapshot(config, sameOriginUrl(config, "/dashboard"), payload);
+  return newApiSnapshot(config, newApiPageUrl(config), payload);
 }
 
 function withNewApiFallbackRules(config) {
@@ -1537,7 +1646,7 @@ async function collectNewApi(config, context) {
     const apiSnapshot = await context.runAttempt(
       "newapi-api",
       "network",
-      () => collectNewApiViaApi(config)
+      () => collectNewApiViaApi(config, { context })
     );
     if (apiSnapshot) return apiSnapshot;
   } catch (error) {
@@ -1744,7 +1853,7 @@ async function probeKnownPageProvider(config, context) {
     const apiSnapshot = await context.runAttempt(
       "newapi-auto",
       "network",
-      () => collectNewApiViaApi(config, { probe: true })
+      () => collectNewApiViaApi(config, { probe: true, context })
     );
     if (apiSnapshot) return apiSnapshot;
   } catch {

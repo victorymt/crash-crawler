@@ -186,6 +186,18 @@ function detectedSnapshotForProvider(snapshot, provider) {
   };
 }
 
+function detectedProviderTargetUrl(type, pageUrl, origin) {
+  if (type === "newapi") {
+    const parsed = new URL(pageUrl);
+    if (parsed.pathname && parsed.pathname !== "/") {
+      parsed.search = "";
+      parsed.hash = "";
+      return parsed.href;
+    }
+  }
+  return new URL("/dashboard", origin).href;
+}
+
 async function addDetectedProvider(page) {
   const origin = providerOrigin(page?.url);
   if (!origin) throw new Error("当前页面不是可添加的 HTTP/HTTPS 网站");
@@ -232,7 +244,7 @@ async function addDetectedProvider(page) {
       name: previous.name,
       group: previous.group || "",
       type: detected.type,
-      targetUrl: new URL("/dashboard", origin).href,
+      targetUrl: detectedProviderTargetUrl(detected.type, parsed.href, origin),
       enabled: previous.enabled !== false,
       refreshOnVisit: previous.refreshOnVisit ?? true,
       rechargeRatio: previous.rechargeRatio ?? 1
