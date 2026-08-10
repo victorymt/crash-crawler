@@ -29,7 +29,11 @@ function setControlsDisabled(disabled) {
 function providerRow(config, index) {
   return `<div class="provider-config-row${config.enabled ? "" : " disabled"}" data-provider="${escapeHtml(config.id)}">
     <label class="provider-select" title="选择 ${escapeHtml(config.name)}"><input type="checkbox" data-select ${selectedIds.has(config.id) ? "checked" : ""}></label>
-    <span class="config-identity"><strong>${escapeHtml(config.name)}</strong><small>${escapeHtml(config.group || "未分组")} · ${escapeHtml(config.target_url)}</small></span>
+    <span class="config-identity">
+      <strong>${escapeHtml(config.name)}</strong>
+      <small>${escapeHtml(config.group || "未分组")} · ${escapeHtml(config.target_url)}</small>
+      ${config.note ? `<span class="config-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</span>` : ""}
+    </span>
     <span class="type-tag">${escapeHtml(config.type)}</span>
     <span class="ratio-cell">充值 1:${escapeHtml(config.recharge_ratio)}</span>
     <span class="enabled-cell">${config.enabled ? "已启用" : "已停用"}</span>
@@ -153,6 +157,7 @@ function openEditor(config = null) {
   document.getElementById("provider-id").value = config?.id || "";
   document.getElementById("provider-id").readOnly = Boolean(config);
   document.getElementById("provider-name").value = config?.name || "";
+  document.getElementById("provider-note").value = config?.note || "";
   document.getElementById("provider-type").value = config?.type || "page";
   document.getElementById("provider-group").value = config?.group || "";
   document.getElementById("provider-url").value = config?.target_url || "";
@@ -184,6 +189,7 @@ function editorProvider() {
     ...previous,
     id: document.getElementById("provider-id").value.trim(),
     name: document.getElementById("provider-name").value.trim(),
+    note: document.getElementById("provider-note").value,
     type,
     target_url: document.getElementById("provider-url").value.trim(),
     group: document.getElementById("provider-group").value.trim(),
@@ -294,9 +300,10 @@ document.getElementById("rotate-local-sync-token").addEventListener("click", () 
 
 document.getElementById("export-config").addEventListener("click", () => {
   const portableConfigs = configs.map((config) => ({
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: config.id,
     name: config.name,
+    note: config.note || "",
     group: config.group || "",
     type: config.type,
     targetUrl: config.target_url,
@@ -320,7 +327,7 @@ document.getElementById("export-config").addEventListener("click", () => {
 function providersFromImportDocument(documentData) {
   if (Array.isArray(documentData)) return documentData;
   const schemaVersion = documentData?.schemaVersion ?? documentData?.schema_version;
-  if (schemaVersion != null && ![1, 2, 3, 4].includes(schemaVersion)) {
+  if (schemaVersion != null && ![1, 2, 3, 4, 5].includes(schemaVersion)) {
     throw new Error(`不支持的 Provider schemaVersion：${schemaVersion}`);
   }
   if (documentData && Array.isArray(documentData.providers)) return documentData.providers;

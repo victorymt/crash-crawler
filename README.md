@@ -211,7 +211,7 @@ cp providers.example.json providers.local.json
 
 本地 Web 支持官方 API、浏览器采集、Sub2API 类渠道和通用 `page` Provider。插件导出的通用页面 Provider 可以直接导入；当前网页自动识别、访问页面触发刷新、工具栏角标属于扩展运行时能力，不适用于本地服务。
 
-扩展和本地 Web 共用 [`schemas/provider-config-v4.schema.json`](schemas/provider-config-v4.schema.json) 定义的 portable v4 配置。两端运行时都会检查 v4 的字段形状，业务校验再额外检查 URL、正则和解析规则安全性；高于当前支持范围的 schema 版本会明确拒绝，避免按旧规则误读未来配置。导入接受单个 Provider、Provider 数组或 `{ "providers": [...] }`；导出统一使用 camelCase。`refreshOnVisit` 等扩展字段会由本地 Web 保留并重新导出，即使本地采集不使用该字段。空的可选选择器和暂未配置解析规则的通用页面允许导入，刷新时会在 Provider 状态中提示缺少可采集指标。
+扩展和本地 Web 共用 [`schemas/provider-config-v5.schema.json`](schemas/provider-config-v5.schema.json) 定义的 portable v5 配置。两端运行时都会检查 v4/v5 的字段形状，业务校验再额外检查 URL、正则和解析规则安全性；高于当前支持范围的 schema 版本会明确拒绝，避免按旧规则误读未来配置。导入接受单个 Provider、Provider 数组或 `{ "providers": [...] }`；导出统一使用 camelCase。`note`、`refreshOnVisit` 等扩展字段会由本地 Web 保留并重新导出，即使本地采集不使用这些字段。合并旧版配置且未提供 `note` 时会保留现有备注，v5 显式提供空备注才会清除。空的可选选择器和暂未配置解析规则的通用页面允许导入，刷新时会在 Provider 状态中提示缺少可采集指标。
 
 Provider 的稳定注册信息与采集实现分开维护。Python 端由 `provider_definitions.py`、扩展端由 `extension/src/shared/provider_definitions.js` 统一声明类型、默认采集模式以及渠道、自动识别、本地认证同步等可选能力；具体 HTTP、页面解析和浏览器操作仍留在各自 Provider/Adapter 实现中。新增 Provider 时应先注册定义和能力，再接入采集实现，注册表一致性测试会拒绝只有定义或只有实现的未完成接入。
 
@@ -315,13 +315,14 @@ Popup 主页面仍以 Provider 为主；点击“渠道”会打开独立的渠�
 
 ### Provider 配置格式
 
-设置页不要求用户直接编辑 JSON。导出的 v4 Provider 格式示例：
+设置页不要求用户直接编辑 JSON。导出的 v5 Provider 格式示例：
 
 ```json
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "id": "example-page",
   "name": "Example",
+  "note": "团队公用账号，月底前续费",
   "group": "常用",
   "type": "page",
   "targetUrl": "https://example.com/dashboard",

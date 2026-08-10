@@ -5,21 +5,23 @@ from __future__ import annotations
 import json
 import re
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from provider_definitions import provider_definition_types
-from providers import CONFIG_FILE, ProviderConfig, default_config
+from providers import CONFIG_FILE, MAX_PROVIDER_NOTE_LENGTH, ProviderConfig, default_config
 
 SUPPORTED_PROVIDER_TYPES = frozenset(provider_definition_types())
 DEFAULT_SETTINGS = {"auto_refresh_minutes": 0}
 MAX_PROVIDERS = 64
-SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "provider-config-v4.schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "provider-config-v5.schema.json"
 PORTABLE_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 PORTABLE_PROVIDER_KEYS = frozenset(
     PORTABLE_SCHEMA["$defs"]["provider"]["properties"]
 )
+PORTABLE_PROVIDER_KEYS_V4 = PORTABLE_PROVIDER_KEYS - {"note"}
 PORTABLE_PARSER_KEYS = frozenset(
     PORTABLE_SCHEMA["$defs"]["parserRules"]["properties"]
 )
@@ -79,6 +81,11 @@ def validate_provider(config: ProviderConfig) -> None:
         raise ValueError("Provider id must contain only letters, numbers, dot, underscore, or hyphen")
     if not config.name.strip() or len(config.name) > 200:
         raise ValueError("Provider name must be between 1 and 200 characters")
+    if not isinstance(config.note, str) or len(config.note) > MAX_PROVIDER_NOTE_LENGTH:
+        raise ValueError(
+            f"Provider {config.id} note must be a string of at most "
+            f"{MAX_PROVIDER_NOTE_LENGTH} characters"
+        )
     if config.type not in SUPPORTED_PROVIDER_TYPES:
         raise ValueError(f"Unsupported provider type: {config.type}")
     _validate_url(config.target_url, "Provider target_url")
@@ -238,7 +245,7 @@ def _validate_portable_schema_shape(document: Any, providers: list[Any]) -> None
         if isinstance(document, dict)
         else None
     )
-    if wrapper_version not in (None, 1, 2, 3, 4):
+    if wrapper_version not in (None, 1, 2, 3, 4, 5):
         raise ValueError("Unsupported provider schemaVersion")
     if wrapper_version in (1, 2, 3):
         return
@@ -246,11 +253,13 @@ def _validate_portable_schema_shape(document: Any, providers: list[Any]) -> None
         if not isinstance(provider, dict):
             continue
         provider_version = provider.get("schemaVersion", provider.get("schema_version"))
-        if provider_version not in (None, 1, 2, 3, 4):
+        if provider_version not in (None, 1, 2, 3, 4, 5):
             raise ValueError(f"Unsupported provider schemaVersion: {provider_version}")
-        if provider_version != 4:
+        effective_version = provider_version if provider_version is not None else wrapper_version
+        if effective_version not in (4, 5):
             continue
-        unknown = set(provider) - PORTABLE_PROVIDER_KEYS
+        allowed_keys = PORTABLE_PROVIDER_KEYS_V4 if effective_version == 4 else PORTABLE_PROVIDER_KEYS
+        unknown = set(provider) - allowed_keys
         if unknown:
             raise ValueError(f"Provider {provider.get('id') or '<unknown>'} has unsupported fields: {', '.join(sorted(unknown))}")
         parser_rules = provider.get("parserRules")
@@ -339,10 +348,16 @@ class ConfigStore:
         if mode not in {"merge", "replace"}:
             raise ValueError("Provider import mode must be merge or replace")
         _validate_portable_schema_shape(raw_configs, raw_configs)
-        imported = [ProviderConfig.from_dict(item) for item in raw_configs]
-        self._validate_all(imported)
         current = list(self._configs)
         current_by_id = {config.id: config for config in current}
+        imported = []
+        for item in raw_configs:
+            config = ProviderConfig.from_dict(item)
+            existing = current_by_id.get(config.id)
+            if mode == "merge" and existing and isinstance(item, dict) and "note" not in item:
+                config = replace(config, note=existing.note)
+            imported.append(config)
+        self._validate_all(imported)
         imported_by_id = {config.id: config for config in imported}
         if mode == "replace":
             next_configs = imported

@@ -11,7 +11,7 @@ await import("../static/provider-search.js");
 const staticSearch = globalThis.providerSearch;
 
 const providers = [
-  { id: "alpha", name: "Alpha Cloud", group: "生产", type: "newapi", target_url: "https://alpha.example.test" },
+  { id: "alpha", name: "Alpha Cloud", note: "团队公用账号 月底续费", group: "生产", type: "newapi", target_url: "https://alpha.example.test" },
   { id: "beta", name: "Beta Console", group: "", type: "page", targetUrl: "https://beta.example.test" },
   { id: "gamma", name: "Gamma", group: "测试", type: "page", target_url: "https://gamma.example.test" }
 ];
@@ -22,15 +22,16 @@ test("provider search normalizes case and whitespace into terms", () => {
   assert.equal(matchesProviderSearch(providers[0], "alpha beta"), false);
 });
 
-test("provider search includes identity, group, type, and URL", () => {
+test("provider search includes identity, note, group, type, and URL", () => {
   assert.equal(matchesProviderSearch(providers[1], "beta.example.test"), true);
   assert.equal(matchesProviderSearch(providers[1], "未分组"), true);
   assert.equal(matchesProviderSearch(providers[0], "newapi 生产"), true);
+  assert.equal(matchesProviderSearch(providers[0], "公用账号 续费"), true);
   assert.equal(matchesProviderSearch(providers[2], "alpha"), false);
 });
 
 test("web and extension provider filters return the same matching providers", () => {
-  for (const query of ["alpha", "page", "未分组", "example.test", "gamma 测试", "missing"]) {
+  for (const query of ["alpha", "公用账号", "page", "未分组", "example.test", "gamma 测试", "missing"]) {
     const expected = filterProvidersBySearch(providers, query).map((provider) => provider.id);
     const actual = staticSearch.filterProviders(providers, query).map((provider) => provider.id);
     assert.deepEqual(actual, expected, `query: ${query}`);

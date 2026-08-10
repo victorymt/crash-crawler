@@ -40,6 +40,7 @@ function providerRow(config) {
     <div class="provider-identity">
       <strong>${escapeHtml(config.name)}</strong>
       <small>${escapeHtml(config.target_url)}</small>
+      ${config.note ? `<div class="provider-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</div>` : ""}
     </div>
     <div class="provider-state">
       <span class="status ${escapeHtml(currentStatus)}">${escapeHtml(statusLabel(currentStatus))}</span>

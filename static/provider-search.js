@@ -11,6 +11,7 @@
   function providerSearchText(provider) {
     return [
       provider?.name,
+      provider?.note,
       provider?.id,
       provider?.group || "未分组",
       provider?.type,

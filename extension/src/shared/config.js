@@ -63,7 +63,7 @@ export const DEFAULT_PROVIDER_CONFIGS = [
   }
 ];
 
-export const PROVIDER_SCHEMA_VERSION = 4;
+export const PROVIDER_SCHEMA_VERSION = 5;
 export const SUPPORTED_PROVIDER_TYPES = providerDefinitionTypes();
 export const BUILTIN_PROVIDER_IDS = DEFAULT_PROVIDER_CONFIGS.map((config) => config.id);
 
@@ -78,6 +78,7 @@ const MAX_ID_LENGTH = 100;
 const MAX_LABEL_LENGTH = 200;
 const MAX_LOGIN_HINTS = 20;
 const MAX_LOGIN_HINT_LENGTH = 100;
+const MAX_NOTE_LENGTH = 1000;
 const RECHARGE_RATIO_LIMITS = [0.01, 1000];
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._-]+$/;
 const ALLOWED_RULE_ATTRIBUTES = new Set(["textContent", "innerText", "value", "href", "title", "aria-label"]);
@@ -88,10 +89,11 @@ const WAIT_OPTION_LIMITS = {
   pollMs: [100, 2000],
   stableSamples: [1, 20]
 };
-const PORTABLE_PROVIDER_KEYS = new Set([
+const PORTABLE_PROVIDER_KEYS_V4 = new Set([
   "schemaVersion", "id", "name", "group", "type", "targetUrl", "rechargeRatio",
   "enabled", "refreshOnVisit", "secondaryUrls", "mode", "parserRules", "quotaPerUnit"
 ]);
+const PORTABLE_PROVIDER_KEYS = new Set([...PORTABLE_PROVIDER_KEYS_V4, "note"]);
 const PORTABLE_PARSER_KEYS = new Set([
   "loginHints", "readySelector", "readyPattern", "waitOptions", "afterLoadDelayMs",
   "requirePathMatch", "balances", "quotas", "textMetrics"
@@ -130,6 +132,16 @@ function normalizeRechargeRatio(raw, providerType) {
   const value = raw.rechargeRatio ?? raw.recharge_ratio;
   if (value == null || value === "") return providerType === "ezaiclub" ? 10 : 1;
   return Number(value);
+}
+
+function normalizeNote(value, providerId = "<unknown>") {
+  if (value == null) return "";
+  if (typeof value !== "string") throw new Error(`Provider ${providerId} note must be a string`);
+  const note = value.replace(/\r\n?/g, "\n").trim();
+  if (note.length > MAX_NOTE_LENGTH) {
+    throw new Error(`Provider ${providerId} note must be at most ${MAX_NOTE_LENGTH} characters`);
+  }
+  return note;
 }
 
 function newApiParserRules() {
@@ -311,11 +323,12 @@ function normalizeParserRules(rawRules) {
 
 function validatePortableSchemaShape(raw) {
   const schemaVersion = raw?.schemaVersion ?? raw?.schema_version;
-  if (schemaVersion != null && ![1, 2, 3, PROVIDER_SCHEMA_VERSION].includes(schemaVersion)) {
+  if (schemaVersion != null && ![1, 2, 3, 4, PROVIDER_SCHEMA_VERSION].includes(schemaVersion)) {
     throw new Error(`Unsupported provider schemaVersion: ${schemaVersion}`);
   }
-  if (schemaVersion !== PROVIDER_SCHEMA_VERSION) return;
-  const unknown = Object.keys(raw).filter((key) => !PORTABLE_PROVIDER_KEYS.has(key));
+  if (![4, PROVIDER_SCHEMA_VERSION].includes(schemaVersion)) return;
+  const allowedKeys = schemaVersion === 4 ? PORTABLE_PROVIDER_KEYS_V4 : PORTABLE_PROVIDER_KEYS;
+  const unknown = Object.keys(raw).filter((key) => !allowedKeys.has(key));
   if (unknown.length) throw new Error(`Provider ${raw.id || "<unknown>"} has unsupported fields: ${unknown.join(", ")}`);
   if (raw.parserRules && typeof raw.parserRules === "object" && !Array.isArray(raw.parserRules)) {
     const unknownRules = Object.keys(raw.parserRules).filter((key) => !PORTABLE_PARSER_KEYS.has(key));
@@ -500,6 +513,8 @@ export function validateProviderConfig(config, existingConfigs = []) {
   validateIdentifier(config.id, "Provider id");
   if (!config.name || !String(config.name).trim()) throw new Error(`Provider ${config.id} name is required`);
   validateShortText(config.name, `Provider ${config.id} name`);
+  if (typeof config.note !== "string") throw new Error(`Provider ${config.id} note must be a string`);
+  validateShortText(config.note, `Provider ${config.id} note`, MAX_NOTE_LENGTH);
   validateShortText(config.group, `Provider ${config.id} group`);
   validateShortText(config.mode, `Provider ${config.id} mode`, 64);
   if (!SUPPORTED_PROVIDER_TYPES.includes(config.type)) {
@@ -544,6 +559,7 @@ export function normalizeProviderConfig(raw) {
     schemaVersion: PROVIDER_SCHEMA_VERSION,
     id: raw.id == null ? "" : String(raw.id),
     name: raw.name == null ? String(raw.id || "") : String(raw.name),
+    note: normalizeNote(raw.note, raw.id),
     group: raw.group == null ? "" : String(raw.group).trim(),
     type: requestedType,
     targetUrl: raw.targetUrl || raw.target_url ? String(raw.targetUrl || raw.target_url) : "",

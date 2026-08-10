@@ -12,14 +12,15 @@ const fixture = JSON.parse(await readFile(
   "utf8"
 ));
 const schema = JSON.parse(await readFile(
-  new URL("../schemas/provider-config-v4.schema.json", import.meta.url),
+  new URL("../schemas/provider-config-v5.schema.json", import.meta.url),
   "utf8"
 ));
 
 test("portable provider contract limits match extension runtime", () => {
   assert.equal(schema.$defs.identifier.maxLength, 100);
   assert.equal(schema.oneOf[1].maxItems, 64);
-  assert.equal(schema.$defs.provider.properties.schemaVersion.const, 4);
+  assert.equal(schema.$defs.provider.properties.schemaVersion.const, 5);
+  assert.equal(schema.$defs.provider.properties.note.maxLength, 1000);
 });
 
 for (const example of fixture.valid) {
@@ -38,6 +39,6 @@ test("portable import accepts provider, array, and providers document", () => {
   const provider = fixture.valid[0].input;
   assert.deepEqual(providersFromImportDocument(provider), [provider]);
   assert.deepEqual(providersFromImportDocument([provider]), [provider]);
-  assert.deepEqual(providersFromImportDocument({ schemaVersion: 4, providers: [provider] }), [provider]);
-  assert.throws(() => providersFromImportDocument({ schemaVersion: 4 }), /providers array/);
+  assert.deepEqual(providersFromImportDocument({ schemaVersion: 5, providers: [provider] }), [provider]);
+  assert.throws(() => providersFromImportDocument({ schemaVersion: 5 }), /providers array/);
 });

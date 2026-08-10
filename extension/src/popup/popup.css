@@ -326,6 +326,19 @@ main {
   overflow-wrap: anywhere;
 }
 
+.provider-note {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .status {
   flex: 0 0 auto;
   border: 1px solid var(--line);

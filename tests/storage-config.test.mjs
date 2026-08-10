@@ -39,13 +39,15 @@ test("storage imports and exports single provider sources", async () => {
     schemaVersion: 1,
     id: "two",
     name: "Two",
+    note: "Personal relay",
     type: "page",
     targetUrl: "https://example.test/two",
     parserRules: { balances: [{ label: "余额", pattern: "balance" }] }
   });
 
   assert.equal(imported.id, "two");
-  assert.equal(imported.schemaVersion, 4);
+  assert.equal(imported.schemaVersion, 5);
+  assert.equal(imported.note, "Personal relay");
   assert.equal(imported.rechargeRatio, 1);
   assert.equal((await getProviderConfigs()).length, 6);
   assert.equal((await exportProviderConfig("two")).parserRules.balances[0].label, "余额");
@@ -59,6 +61,7 @@ test("storage imports and exports single provider sources", async () => {
   const configs = await getProviderConfigs();
   assert.equal(configs.length, 6);
   assert.equal(configs.find((item) => item.id === "two").name, "Two Updated");
+  assert.equal(configs.find((item) => item.id === "two").note, "Personal relay");
   await assert.rejects(() => importProviderConfig({
     id: "deepseek",
     name: "Replaced",
@@ -72,6 +75,7 @@ test("storage imports and exports single provider sources", async () => {
       name: "Changed DeepSeek",
       type: "page",
       targetUrl: "https://example.test/replaced",
+      note: "Primary billing account",
       enabled: false
     } : item)
   ]);
@@ -81,6 +85,7 @@ test("storage imports and exports single provider sources", async () => {
   assert.equal(protectedConfigs.find((item) => item.id === "deepseek").type, "deepseek");
   assert.equal(protectedConfigs.find((item) => item.id === "deepseek").targetUrl, "https://example.test/replaced");
   assert.equal(protectedConfigs.find((item) => item.id === "deepseek").enabled, false);
+  assert.equal(protectedConfigs.find((item) => item.id === "deepseek").note, "Primary billing account");
   assert.equal(protectedConfigs.find((item) => item.id === "opencode-go").refreshOnVisit, true);
   assert.equal(protectedConfigs.some((item) => item.id === "ezaiclub"), true);
   assert.equal(protectedConfigs.find((item) => item.id === "ezaiclub").rechargeRatio, 10);
@@ -148,7 +153,7 @@ test("provider configs migrate and validate recharge ratios", async () => {
   });
   const custom = normalizeProviderConfig({ ...generic, rechargeRatio: "12.5" });
 
-  assert.equal(ezai.schemaVersion, 4);
+  assert.equal(ezai.schemaVersion, 5);
   assert.equal(ezai.rechargeRatio, 10);
   assert.equal(generic.rechargeRatio, 1);
   assert.equal(custom.rechargeRatio, 12.5);
@@ -243,7 +248,16 @@ test("storage import reports merge and replace results", async () => {
     id, name, type: "page", targetUrl: `https://${id}.example.test`,
     parserRules: { balances: [], quotas: [], textMetrics: [] }
   });
-  await saveProviderConfigs([provider("one"), provider("two")]);
+  await saveProviderConfigs([{ ...provider("one"), note: "Keep this note" }, provider("two")]);
+
+  await importProviderConfigs([{ ...provider("one", "One merged"), schemaVersion: 4 }], { mode: "merge" });
+  assert.equal((await getProviderConfigs()).find((config) => config.id === "one").note, "Keep this note");
+
+  await importProviderConfigs(
+    [{ ...provider("one", "One cleared"), schemaVersion: 5, note: "" }],
+    { mode: "merge" }
+  );
+  assert.equal((await getProviderConfigs()).find((config) => config.id === "one").note, "");
 
   const preview = await previewProviderConfigs(
     [{

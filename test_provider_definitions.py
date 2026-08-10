@@ -20,7 +20,7 @@ class ProviderDefinitionTests(unittest.TestCase):
         self.assertEqual(tuple(PROVIDER_TYPES), provider_definition_types())
 
         schema = json.loads(
-            (Path(__file__).parent / "schemas" / "provider-config-v4.schema.json")
+            (Path(__file__).parent / "schemas" / "provider-config-v5.schema.json")
             .read_text(encoding="utf-8")
         )
         schema_types = tuple(schema["$defs"]["provider"]["properties"]["type"]["enum"])

@@ -65,7 +65,8 @@ test("page provider template generates a unique id", async () => {
   assert.equal(template.id, "page-provider-3");
   assert.equal(template.type, "page");
   assert.equal(template.refreshOnVisit, false);
-  assert.equal(template.schemaVersion, 4);
+  assert.equal(template.schemaVersion, 5);
+  assert.equal(template.note, "");
   assert.equal(template.group, "");
   assert.equal(template.rechargeRatio, 1);
   assert.deepEqual(template.parserRules.quotas, []);
@@ -109,6 +110,7 @@ test("options page uses a structured provider editor", async () => {
   assert.match(html, /id="source-refresh-on-visit"/);
   assert.match(html, /id="source-recharge-ratio"/);
   assert.match(html, /id="source-group"/);
+  assert.match(html, /id="source-note"/);
   assert.match(html, /id="provider-groups"/);
   assert.match(html, /data-editor-action="add-balance"/);
   assert.match(html, /data-editor-action="add-quota"/);
@@ -120,6 +122,22 @@ test("options page uses a structured provider editor", async () => {
   assert.equal(providerIdPattern.test("provider-1.test_value"), true);
   assert.equal(providerIdPattern.test("provider id"), false);
   assert.equal(providerIdPattern.test("provider/id"), false);
+});
+
+test("provider notes are editable and visible across provider surfaces", async () => {
+  const optionsHtml = await readFile(new URL("../extension/src/options/options.html", import.meta.url), "utf8");
+  const optionsScript = await readFile(new URL("../extension/src/options/options.js", import.meta.url), "utf8");
+  const popupScript = await readFile(new URL("../extension/src/popup/popup.js", import.meta.url), "utf8");
+  const settingsHtml = await readFile(new URL("../static/settings.html", import.meta.url), "utf8");
+  const settingsScript = await readFile(new URL("../static/settings.js", import.meta.url), "utf8");
+  const dashboardScript = await readFile(new URL("../static/dashboard.js", import.meta.url), "utf8");
+
+  assert.match(optionsHtml, /id="source-note"[^>]*maxlength="1000"/);
+  assert.match(settingsHtml, /id="provider-note"[^>]*maxlength="1000"/);
+  assert.match(optionsScript, /config\.note \? `<div class="provider-note"/);
+  assert.match(settingsScript, /config\.note \? `<span class="config-note"/);
+  assert.match(popupScript, /config\.note \? `<div class="provider-note"/);
+  assert.match(dashboardScript, /config\.note \? `<div class="provider-note"/);
 });
 
 test("manifest declares optional host permissions for user sources", async () => {

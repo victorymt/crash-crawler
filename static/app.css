@@ -323,6 +323,17 @@ textarea {
 .provider-state { display: grid; min-width: 0; gap: 3px; }
 .provider-identity strong { font-size: 14px; }
 .provider-identity small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.provider-identity .provider-note {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .provider-state { justify-items: start; }
 
 .status,
@@ -545,6 +556,23 @@ textarea {
 .config-identity strong,
 .config-identity small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .config-identity small { color: var(--muted); font-size: 11px; }
+.config-note {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.provider-note-input {
+  min-height: 72px;
+  font: inherit;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
 .type-tag { color: var(--muted); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .ratio-cell { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .enabled-cell { color: var(--muted); font-size: 12px; }

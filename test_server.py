@@ -197,12 +197,14 @@ class ServerApiTests(unittest.TestCase):
         status, result = self.request("/api/config/provider", "POST", {"provider": {
             "id": "newapi",
             "name": "New API",
+            "note": "Team billing account",
             "type": "newapi",
             "targetUrl": "https://new.example/dashboard",
             "group": "常用",
         }})
         self.assertEqual(status, 200)
         self.assertEqual(result["provider"]["group"], "常用")
+        self.assertEqual(result["provider"]["note"], "Team billing account")
 
         reordered = list(reversed(result["configs"]))
         status, result = self.request("/api/config/providers", "POST", {"providers": reordered})
@@ -278,7 +280,7 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(health["ok"])
         self.assertEqual(health["service"], "provider-usage-hub")
-        self.assertEqual(health["schemaVersion"], 4)
+        self.assertEqual(health["schemaVersion"], 5)
 
     def test_refresh_all_runs_in_background_and_reports_progress(self):
         refresh_started = threading.Event()
@@ -531,9 +533,10 @@ class ServerApiTests(unittest.TestCase):
 
     def test_local_sync_requires_token_and_honors_revision(self):
         provider = {
-            "schemaVersion": 4,
+            "schemaVersion": 5,
             "id": "sync-page",
             "name": "Sync Page",
+            "note": "Synced from extension",
             "group": "同步",
             "type": "page",
             "targetUrl": "https://sync.example/dashboard",
@@ -544,7 +547,7 @@ class ServerApiTests(unittest.TestCase):
             "mode": "page",
             "parserRules": {"balances": [], "quotas": [], "textMetrics": []},
         }
-        document = {"schemaVersion": 4, "providers": [provider]}
+        document = {"schemaVersion": 5, "providers": [provider]}
         with patch("server.get_or_create_local_sync_token", return_value="sync-token"):
             status, result = self.request("/api/local-sync/config")
             self.assertEqual(status, 401)
@@ -553,7 +556,7 @@ class ServerApiTests(unittest.TestCase):
             headers = {"X-Provider-Sync-Token": "sync-token"}
             status, result = self.request("/api/local-sync/config", headers=headers)
             self.assertEqual(status, 200)
-            self.assertEqual(result["schemaVersion"], 4)
+            self.assertEqual(result["schemaVersion"], 5)
             revision = result["revision"]
 
             status, preview = self.request(
@@ -595,6 +598,8 @@ class ServerApiTests(unittest.TestCase):
             status, current = self.request("/api/local-sync/config", headers=headers)
             self.assertEqual(status, 200)
             self.assertEqual(applied["revision"], current["revision"])
+            synced = next(item for item in current["providers"] if item["id"] == "sync-page")
+            self.assertEqual(synced["note"], "Synced from extension")
 
     def test_local_sync_auth_sessions_are_origin_scoped_and_secret(self):
         with (

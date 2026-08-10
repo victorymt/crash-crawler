@@ -221,6 +221,7 @@ function providerCardHtml(config) {
         <div>
           <div class="provider-name">${escapeHtml(config.name)}</div>
           <div class="provider-meta">${escapeHtml(snapshot.updatedAt || "未解析")}</div>
+          ${config.note ? `<div class="provider-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</div>` : ""}
         </div>
         <span class="status ${escapeHtml(snapshot.status || "")}">${escapeHtml(statusLabel(snapshot.status))}</span>
       </div>

@@ -79,6 +79,7 @@ export function mergeBuiltinConfig(defaultConfig, stored) {
     refreshOnVisit: stored.refreshOnVisit ?? defaultConfig.refreshOnVisit,
     rechargeRatio: stored.rechargeRatio ?? stored.recharge_ratio ?? defaultConfig.rechargeRatio,
     group: stored.group ?? defaultConfig.group ?? "",
+    note: stored.note ?? defaultConfig.note ?? "",
     name,
     targetUrl,
     secondaryUrls
@@ -117,12 +118,22 @@ function normalizeImportedProviders(providers, allowBuiltins = false) {
     }
     if (ids.has(normalized.id)) throw new Error(`Duplicate provider id in import: ${normalized.id}`);
     ids.add(normalized.id);
-    return normalized;
+    return {
+      config: normalized,
+      noteProvided: Object.prototype.hasOwnProperty.call(provider, "note")
+    };
   });
 }
 
-function planProviderImport(current, imported, mode) {
+function planProviderImport(current, importedEntries, mode) {
   if (!["merge", "replace"].includes(mode)) throw new Error("Provider import mode must be merge or replace");
+  const currentAllById = new Map(current.map((config) => [config.id, config]));
+  const imported = importedEntries.map(({ config, noteProvided }) => {
+    const existing = currentAllById.get(config.id);
+    return mode === "merge" && existing && !noteProvided
+      ? { ...config, note: existing.note || "" }
+      : config;
+  });
   const currentCustom = current.filter((config) => !isBuiltinProviderId(config.id));
   const currentById = new Map(currentCustom.map((config) => [config.id, config]));
   const importedById = new Map(imported.map((provider) => [provider.id, provider]));
@@ -212,12 +223,12 @@ export async function importProviderConfig(provider) {
 
 export async function importProviderConfigs(providers, options = {}) {
   const mode = String(options.mode || "merge");
-  const imported = normalizeImportedProviders(providers, options.allowBuiltins === true);
+  const importedEntries = normalizeImportedProviders(providers, options.allowBuiltins === true);
   return withStorageMutationLock(async () => {
     const configs = await getProviderConfigs();
-    const plan = planProviderImport(configs, imported, mode);
+    const plan = planProviderImport(configs, importedEntries, mode);
     await storageSet({ [CONFIG_KEY]: plan.configs });
-    const result = imported.map((provider) => plan.configs.find((item) => item.id === provider.id));
+    const result = importedEntries.map(({ config }) => plan.configs.find((item) => item.id === config.id));
     result.summary = plan.summary;
     return result;
   });
@@ -225,9 +236,9 @@ export async function importProviderConfigs(providers, options = {}) {
 
 export async function previewProviderConfigs(providers, options = {}) {
   const mode = String(options.mode || "merge");
-  const imported = normalizeImportedProviders(providers, options.allowBuiltins === true);
+  const importedEntries = normalizeImportedProviders(providers, options.allowBuiltins === true);
   const configs = await getProviderConfigs();
-  const plan = planProviderImport(configs, imported, mode);
+  const plan = planProviderImport(configs, importedEntries, mode);
   return plan;
 }
 

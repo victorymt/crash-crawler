@@ -103,7 +103,7 @@ async function pushToLocalWeb() {
   await saveLocalSyncForm();
   const mode = document.getElementById("local-sync-mode").value;
   const response = await sendMessage({ type: "config:get" });
-  const documentData = { schemaVersion: 4, providers: response.configs };
+  const documentData = { schemaVersion: PROVIDER_SCHEMA_VERSION, providers: response.configs };
   const preview = await localSyncRequest(localSyncSettings, "/api/local-sync/preview", {
     method: "POST",
     body: JSON.stringify({ document: documentData, importMode: mode })
@@ -177,6 +177,7 @@ export function pageProviderTemplate(existingConfigs) {
     schemaVersion: PROVIDER_SCHEMA_VERSION,
     id,
     name: "新 Provider",
+    note: "",
     group: "",
     type: "page",
     targetUrl: "",
@@ -202,6 +203,7 @@ export function newApiProviderTemplate(existingConfigs) {
     schemaVersion: PROVIDER_SCHEMA_VERSION,
     id,
     name: "New API",
+    note: "",
     group: "",
     type: "newapi",
     targetUrl: "",
@@ -254,6 +256,7 @@ export function sub2ApiProviderTemplate(existingConfigs) {
     schemaVersion: PROVIDER_SCHEMA_VERSION,
     id,
     name: "AIHub/Sub2API",
+    note: "",
     group: "",
     type: "sub2api",
     targetUrl: "",
@@ -434,6 +437,7 @@ function renderProviderList() {
                 <span class="source-badge">${providerTypeLabel(config)}</span>
               </div>
               <div class="provider-url" title="${escapeHtml(config.targetUrl)}">${escapeHtml(config.targetUrl)}</div>
+              ${config.note ? `<div class="provider-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</div>` : ""}
             </div>
             <div class="layout-actions provider-layout-actions">
               ${layoutButton("provider-up", `上移 ${config.name}`, "↑", searching || allProviderIndex === 0)}
@@ -846,6 +850,7 @@ function renderEditor() {
       ? `编辑 ${draftConfig.name}`
       : "新增来源";
   document.getElementById("source-name").value = draftConfig.name || "";
+  document.getElementById("source-note").value = draftConfig.note || "";
   document.getElementById("source-id").value = draftConfig.id || "";
   document.getElementById("source-group").value = draftConfig.group || "";
   document.getElementById("provider-groups").innerHTML = groupProviderConfigs(configs)
@@ -952,6 +957,7 @@ function readEditorSource() {
     schemaVersion: PROVIDER_SCHEMA_VERSION,
     id: document.getElementById("source-id").value.trim(),
     name: document.getElementById("source-name").value.trim(),
+    note: document.getElementById("source-note").value,
     group: document.getElementById("source-group").value.trim(),
     type: document.getElementById("source-type").value || draftConfig?.type || "page",
     targetUrl: document.getElementById("source-target-url").value.trim(),

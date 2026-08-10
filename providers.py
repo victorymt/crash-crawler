@@ -67,7 +67,8 @@ CONFIG_FILE = Path(os.environ.get("PROVIDER_CONFIG", ROOT / "providers.local.jso
 CACHE_FILE = Path(os.environ.get("PROVIDER_CACHE", ROOT / ".provider-cache.json"))
 SECRET_FILE = Path(os.environ.get("PROVIDER_SECRETS", ROOT / ".provider-secrets.json"))
 DEFAULT_DUMP_DIR = Path(os.environ.get("PROVIDER_DUMP_DIR", ROOT / "dumps"))
-PROVIDER_SCHEMA_VERSION = 4
+PROVIDER_SCHEMA_VERSION = 5
+MAX_PROVIDER_NOTE_LENGTH = 1000
 SUB2API_TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000
 
 _PROVIDER_AUTH_LOCKS_GUARD = threading.Lock()
@@ -267,6 +268,7 @@ class ProviderConfig:
     recharge_ratio: float = 1.0
     parser_rules: dict[str, Any] | None = None
     quota_per_unit: float = 500000.0
+    note: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ProviderConfig":
@@ -281,6 +283,16 @@ class ProviderConfig:
             raise ValueError(f"Provider {provider_id} type is required")
         if not target_url:
             raise ValueError(f"Provider {provider_id} target URL is required")
+        raw_note = data.get("note", "")
+        if raw_note is None:
+            raw_note = ""
+        if not isinstance(raw_note, str):
+            raise ValueError(f"Provider {provider_id} note must be a string")
+        note = raw_note.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if len(note) > MAX_PROVIDER_NOTE_LENGTH:
+            raise ValueError(
+                f"Provider {provider_id} note must be at most {MAX_PROVIDER_NOTE_LENGTH} characters"
+            )
         cookie_cache = data.get("cookie_cache", data.get("cookieCache"))
         secondary_urls = []
         raw_secondary_urls = data.get("secondary_urls", data.get("secondaryUrls", []))
@@ -302,6 +314,7 @@ class ProviderConfig:
             name=str(data.get("name") or provider_id),
             type=provider_type,
             target_url=target_url,
+            note=note,
             enabled=bool(data.get("enabled", True)),
             refresh_on_visit=(data.get("refresh_on_visit", data.get("refreshOnVisit")) is True),
             cookie_cache=os.path.expanduser(str(cookie_cache)) if cookie_cache else None,
@@ -320,6 +333,7 @@ class ProviderConfig:
             "name": self.name,
             "type": self.type,
             "target_url": self.target_url,
+            "note": self.note,
             "enabled": self.enabled,
             "refresh_on_visit": self.refresh_on_visit,
             "mode": self.mode,
@@ -343,6 +357,7 @@ class ProviderConfig:
             "schemaVersion": PROVIDER_SCHEMA_VERSION,
             "id": self.id,
             "name": self.name,
+            "note": self.note,
             "group": self.group,
             "type": self.type,
             "targetUrl": self.target_url,

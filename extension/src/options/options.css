@@ -471,6 +471,19 @@ button:disabled {
   font-size: 11px;
 }
 
+.provider-note {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .source-badge {
   flex: 0 0 auto;
   padding: 2px 6px;
@@ -529,6 +542,15 @@ button:disabled {
 .basic-fields {
   grid-template-columns: minmax(160px, 1fr) minmax(150px, 0.75fr) minmax(150px, 0.65fr) 130px;
   align-items: end;
+}
+
+.note-field { grid-column: 1 / -1; }
+
+.provider-note-input {
+  min-height: 72px;
+  font: inherit;
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .enabled-field { min-height: 36px; }

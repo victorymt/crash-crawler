@@ -3,9 +3,10 @@
     {
       "name": "empty optional page rules",
       "input": {
-        "schemaVersion": 4,
+        "schemaVersion": 5,
         "id": "page-provider-11",
         "name": "Generic relay",
+        "note": "  Team account\r\nRenew monthly  ",
         "group": "",
         "type": "page",
         "targetUrl": "https://relay.example.test/dashboard",
@@ -23,9 +24,10 @@
         }
       },
       "expected": {
-        "schemaVersion": 4,
+        "schemaVersion": 5,
         "id": "page-provider-11",
         "name": "Generic relay",
+        "note": "Team account\nRenew monthly",
         "group": "",
         "type": "page",
         "targetUrl": "https://relay.example.test/dashboard",
@@ -63,9 +65,10 @@
         }
       },
       "expected": {
-        "schemaVersion": 4,
+        "schemaVersion": 5,
         "id": "legacy-page",
         "name": "Legacy page",
+        "note": "",
         "group": "",
         "type": "page",
         "targetUrl": "https://legacy.example.test/dashboard",
@@ -95,6 +98,17 @@
     }
   ],
   "invalid": [
+    {
+      "name": "non-string note",
+      "input": {
+        "id": "bad-note",
+        "name": "Bad note",
+        "note": ["not", "text"],
+        "type": "page",
+        "targetUrl": "https://example.test",
+        "parserRules": { "balances": [], "quotas": [], "textMetrics": [] }
+      }
+    },
     {
       "name": "URL credentials",
       "input": {

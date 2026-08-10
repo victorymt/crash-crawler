@@ -549,7 +549,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.require_sync_token()
                 configs, _ = self.store.snapshot()
                 self.send_json({
-                    "schemaVersion": 4,
+                    "schemaVersion": PROVIDER_SCHEMA_VERSION,
                     "revision": config_revision(configs),
                     "providers": [config.to_portable_dict() for config in configs],
                 })

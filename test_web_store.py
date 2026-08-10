@@ -30,6 +30,10 @@ class ConfigStoreTests(unittest.TestCase):
             providers_from_import_document({"schemaVersion": 4, "providers": [provider]}),
             [provider],
         )
+        self.assertEqual(
+            providers_from_import_document({"schemaVersion": 5, "providers": [provider]}),
+            [provider],
+        )
         with self.assertRaisesRegex(ValueError, "providers"):
             providers_from_import_document({"schemaVersion": 4})
 
@@ -155,6 +159,45 @@ class ConfigStoreTests(unittest.TestCase):
             self.assertEqual(summary["updated"], 1)
             self.assertEqual(summary["removed"], 1)
 
+    def test_provider_note_round_trips_and_legacy_merge_preserves_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            path.write_text(json.dumps({"providers": [{
+                "id": "existing",
+                "name": "Existing",
+                "note": "  Team account\r\nRenew monthly  ",
+                "type": "page",
+                "targetUrl": "https://existing.example.test",
+                "parserRules": {"balances": [], "quotas": [], "textMetrics": []},
+            }]}), encoding="utf-8")
+            store = ConfigStore(path)
+            [config], _ = store.snapshot()
+            self.assertEqual(config.note, "Team account\nRenew monthly")
+            self.assertEqual(config.to_dict()["note"], "Team account\nRenew monthly")
+            self.assertEqual(config.to_portable_dict()["schemaVersion"], 5)
+            self.assertEqual(config.to_portable_dict()["note"], "Team account\nRenew monthly")
+
+            [config], _ = store.import_configs([{
+                "schemaVersion": 4,
+                "id": "existing",
+                "name": "Existing updated",
+                "type": "page",
+                "targetUrl": "https://existing.example.test",
+                "parserRules": {"balances": [], "quotas": [], "textMetrics": []},
+            }], mode="merge")
+            self.assertEqual(config.note, "Team account\nRenew monthly")
+
+            [config], _ = store.import_configs([{
+                "schemaVersion": 5,
+                "id": "existing",
+                "name": "Existing updated",
+                "note": "",
+                "type": "page",
+                "targetUrl": "https://existing.example.test",
+                "parserRules": {"balances": [], "quotas": [], "textMetrics": []},
+            }], mode="merge")
+            self.assertEqual(config.note, "")
+
     def test_store_rejects_unsafe_page_regex(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "providers.json"
@@ -196,6 +239,15 @@ class ConfigStoreTests(unittest.TestCase):
                     "mode": "page",
                     "parserRules": {"balances": [], "quotas": [], "textMetrics": []},
                     "unexpected": True,
+                }])
+            with self.assertRaisesRegex(ValueError, "unsupported fields"):
+                store.import_configs([{
+                    "schemaVersion": 4,
+                    "id": "invalid-note",
+                    "name": "Invalid note",
+                    "note": "v5-only field",
+                    "type": "page",
+                    "targetUrl": "https://invalid.example.test",
                 }])
 
     def test_import_rejects_unsupported_provider_schema_version(self):
