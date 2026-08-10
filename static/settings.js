@@ -6,6 +6,7 @@ let editingId = "";
 let activeOperation = false;
 let lastConfigLoadAt = 0;
 let configReloadPromise = null;
+let providerSearchQuery = "";
 const selectedIds = new Set();
 const requestJson = window.providerApi.requestJson;
 
@@ -43,15 +44,20 @@ function providerRow(config, index) {
 }
 
 function render() {
-  document.getElementById("provider-list").innerHTML = configs.length
-    ? configs.map(providerRow).join("")
-    : '<div class="empty">没有 Provider 配置</div>';
+  const visibleConfigs = window.providerSearch.filterProviders(configs, providerSearchQuery);
+  document.getElementById("provider-list").innerHTML = visibleConfigs.length
+    ? visibleConfigs.map((config) => providerRow(config, configs.indexOf(config))).join("")
+    : `<div class="empty">${configs.length ? "未找到匹配的 Provider" : "没有 Provider 配置"}</div>`;
   const groups = [...new Set(configs.map((config) => config.group).filter(Boolean))];
   document.getElementById("group-options").innerHTML = groups.map((group) => `<option value="${escapeHtml(group)}"></option>`).join("");
   document.getElementById("selection-meta").textContent = selectedIds.size ? `已选择 ${selectedIds.size} 个 Provider` : "未选择 Provider";
+  document.getElementById("provider-search-meta").textContent = providerSearchQuery.trim()
+    ? `${visibleConfigs.length} / ${configs.length} 个 Provider`
+    : `${configs.length} 个 Provider`;
   const selectAll = document.getElementById("select-all");
-  selectAll.checked = configs.length > 0 && selectedIds.size === configs.length;
-  selectAll.indeterminate = selectedIds.size > 0 && selectedIds.size < configs.length;
+  const selectedVisibleCount = visibleConfigs.filter((config) => selectedIds.has(config.id)).length;
+  selectAll.checked = visibleConfigs.length > 0 && selectedVisibleCount === visibleConfigs.length;
+  selectAll.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleConfigs.length;
   document.getElementById("auto-refresh").value = String(settings.auto_refresh_minutes || 0);
   setControlsDisabled(activeOperation);
 }
@@ -222,8 +228,16 @@ document.getElementById("provider-list").addEventListener("change", (event) => {
 });
 
 document.getElementById("select-all").addEventListener("change", (event) => {
-  selectedIds.clear();
-  if (event.target.checked) configs.forEach((config) => selectedIds.add(config.id));
+  const visibleConfigs = window.providerSearch.filterProviders(configs, providerSearchQuery);
+  visibleConfigs.forEach((config) => {
+    if (event.target.checked) selectedIds.add(config.id);
+    else selectedIds.delete(config.id);
+  });
+  render();
+});
+
+document.getElementById("provider-search").addEventListener("input", (event) => {
+  providerSearchQuery = event.target.value;
   render();
 });
 

@@ -257,17 +257,22 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(result["summary"]["removed"], 2)
 
     def test_static_pages_are_available(self):
-        for path in ("/", "/channels", "/settings", "/static/app.css", "/static/api.js"):
+        for path in ("/", "/channels", "/settings", "/static/app.css", "/static/api.js", "/static/provider-search.js"):
             response = urlopen(self.base_url + path, timeout=3)
             self.assertEqual(response.status, 200)
             self.assertTrue(response.read())
 
         settings = urlopen(self.base_url + "/settings", timeout=3).read().decode("utf-8")
+        index = urlopen(self.base_url + "/", timeout=3).read().decode("utf-8")
+        self.assertIn('id="provider-search"', index)
+        self.assertIn('/static/provider-search.js', index)
         self.assertIn('id="import-dialog"', settings)
         self.assertIn('value="merge"', settings)
         self.assertIn('id="local-sync-token"', settings)
         self.assertIn('/static/config-events.js', settings)
         self.assertIn('/static/api.js', settings)
+        self.assertIn('id="provider-search"', settings)
+        self.assertIn('/static/provider-search.js', settings)
 
         status, health = self.request("/api/health")
         self.assertEqual(status, 200)

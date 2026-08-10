@@ -1,5 +1,6 @@
 import { groupProviderConfigs } from "../shared/provider_groups.js";
 import { snapshotNeedsRetry } from "../shared/snapshots.js";
+import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
 
 let configs = [];
 let snapshots = [];
@@ -11,6 +12,7 @@ let extensionSettings = {};
 let groupCollapseInitialized = false;
 let groupCollapseDefault = null;
 let knownGroupNames = new Set();
+let providerSearchQuery = "";
 
 function sendMessage(message) {
   return chrome.runtime.sendMessage(message).then((response) => {
@@ -258,25 +260,33 @@ function syncGroupCollapseState(groups) {
 
 function render() {
   const root = document.getElementById("provider-list");
-  const groups = groupProviderConfigs(configs);
-  syncGroupCollapseState(groups);
-  root.innerHTML = groups.map((group) => {
-    const collapsed = collapsedGroups.has(group.name);
+  const visibleConfigs = filterProvidersBySearch(configs, providerSearchQuery);
+  const groups = groupProviderConfigs(visibleConfigs);
+  const searching = providerSearchTerms(providerSearchQuery).length > 0;
+  if (!searching) syncGroupCollapseState(groups);
+  root.innerHTML = groups.length ? groups.map((group) => {
+    const collapsed = !searching && collapsedGroups.has(group.name);
     return `<section class="provider-group ${collapsed ? "collapsed" : ""}" data-provider-group="${escapeHtml(group.name)}">
-      <button class="provider-group-toggle" type="button" data-toggle-provider-group="${escapeHtml(group.name)}" aria-expanded="${!collapsed}">
+      <button class="provider-group-toggle" type="button" data-toggle-provider-group="${escapeHtml(group.name)}" aria-expanded="${!collapsed}" ${searching ? "disabled" : ""}>
         <span class="group-chevron" aria-hidden="true">${collapsed ? "▸" : "▾"}</span>
         <span class="provider-group-name">${escapeHtml(group.label)}</span>
         <span class="provider-group-count">${group.providers.length}</span>
       </button>
       <div class="provider-grid">${group.providers.map(providerCardHtml).join("")}</div>
     </section>`;
-  }).join("");
+  }).join("") : `<div class="empty">${configs.length ? "未找到匹配的 Provider" : "没有 Provider 配置"}</div>`;
+  document.getElementById("provider-search-meta").textContent = providerSearchQuery.trim()
+    ? `${visibleConfigs.length} / ${configs.length} 个 Provider`
+    : `${configs.length} 个 Provider`;
   root.querySelectorAll("[data-toggle-provider-group]").forEach((button) => {
     button.addEventListener("click", () => {
       const groupName = button.dataset.toggleProviderGroup;
-      if (collapsedGroups.has(groupName)) collapsedGroups.delete(groupName);
-      else collapsedGroups.add(groupName);
-      render();
+      const collapsed = !collapsedGroups.has(groupName);
+      if (collapsed) collapsedGroups.add(groupName);
+      else collapsedGroups.delete(groupName);
+      button.closest("[data-provider-group]").classList.toggle("collapsed", collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.querySelector(".group-chevron").textContent = collapsed ? "▸" : "▾";
     });
   });
   root.querySelectorAll("[data-refresh-provider]").forEach((button) => {
@@ -485,6 +495,11 @@ async function cancelRefresh() {
 document.getElementById("refresh-all").addEventListener("click", refreshAll);
 document.getElementById("retry-failed").addEventListener("click", retryFailed);
 document.getElementById("cancel-refresh").addEventListener("click", cancelRefresh);
+document.getElementById("provider-search").addEventListener("input", (event) => {
+  providerSearchQuery = event.target.value;
+  render();
+  document.getElementById("provider-list").scrollTop = 0;
+});
 document.getElementById("add-current-page").addEventListener("click", addCurrentPage);
 document.getElementById("open-all").addEventListener("click", () => {
   configs.forEach((config) => chrome.tabs.create({ url: config.targetUrl, active: false }));

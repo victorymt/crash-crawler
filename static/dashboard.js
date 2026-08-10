@@ -4,6 +4,7 @@ let activeOperation = false;
 let refreshingProviderId = "";
 let lastStatusLoadAt = 0;
 let statusReloadPromise = null;
+let providerSearchQuery = "";
 const requestJson = window.providerApi.requestJson;
 
 function escapeHtml(value) {
@@ -57,18 +58,25 @@ function providerRow(config) {
 }
 
 function render() {
+  const visibleProviders = window.providerSearch.filterProviders(providers, providerSearchQuery);
   const groups = new Map();
-  for (const provider of providers) {
+  for (const provider of visibleProviders) {
     const group = String(provider.group || "").trim();
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(provider);
   }
   const root = document.getElementById("provider-groups");
-  root.innerHTML = providers.length ? [...groups].map(([name, configs]) => `
-    <section class="provider-group">
-      <div class="group-heading"><h2>${escapeHtml(name || "未分组")}</h2><span>${configs.length}</span></div>
-      <div class="provider-list">${configs.map(providerRow).join("")}</div>
-    </section>`).join("") : '<div class="empty">没有已启用的 Provider</div>';
+  root.innerHTML = visibleProviders.length
+    ? [...groups].map(([name, configs]) => `
+      <section class="provider-group">
+        <div class="group-heading"><h2>${escapeHtml(name || "未分组")}</h2><span>${configs.length}</span></div>
+        <div class="provider-list">${configs.map(providerRow).join("")}</div>
+      </section>`).join("")
+    : `<div class="empty">${providers.length ? "未找到匹配的 Provider" : "没有已启用的 Provider"}</div>`;
+
+  document.getElementById("provider-search-meta").textContent = providerSearchQuery.trim()
+    ? `${visibleProviders.length} / ${providers.length} 个 Provider`
+    : `${providers.length} 个 Provider`;
 
   const healthy = snapshots.filter((item) => item.status === "ok").length;
   const attention = snapshots.filter((item) => ["error", "stale", "needs_login"].includes(item.status) || item.recommendation === "recharge").length;
@@ -334,6 +342,10 @@ async function initialize() {
 document.getElementById("refresh-all").addEventListener("click", refreshAll);
 document.getElementById("retry-failed").addEventListener("click", retryFailed);
 document.getElementById("cancel-refresh").addEventListener("click", cancelRefresh);
+document.getElementById("provider-search").addEventListener("input", (event) => {
+  providerSearchQuery = event.target.value;
+  render();
+});
 document.getElementById("sync-auth").addEventListener("click", () => runOperation(
   "正在检查 BrowserOS 实时登录态...",
   () => requestJson("/api/sync-auth", { method: "POST", timeout: 120000 }),

@@ -243,6 +243,24 @@ button:disabled {
   white-space: nowrap;
 }
 
+.provider-search-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+}
+
+.provider-search-field {
+  display: block;
+  width: min(420px, 100%);
+  min-width: 0;
+}
+
+.provider-search-field input { width: 100%; }
+.provider-search-meta { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+
 .section-actions,
 .editor-actions,
 .provider-actions,
@@ -786,4 +804,6 @@ button:disabled {
   .provider-group-head .group-tools { flex-wrap: wrap; }
   .group-actions { flex-wrap: wrap; }
   .provider-count { min-width: 22px; padding-inline: 5px; }
+  .provider-search-bar { align-items: stretch; flex-direction: column; gap: 6px; }
+  .provider-search-field { width: 100%; }
 }

@@ -21,6 +21,7 @@ import {
   moveProviderGroup,
   renameProviderGroup
 } from "../shared/provider_groups.js";
+import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
 
 let configs = [];
 let draftConfig = null;
@@ -32,6 +33,7 @@ let dragState = null;
 const selectedProviderIds = new Set();
 let bulkTargetGroup = "";
 let localSyncSettings = null;
+let providerSearchQuery = "";
 
 function sendMessage(message) {
   return chrome.runtime.sendMessage(message).then((response) => {
@@ -381,30 +383,39 @@ function updateGroupSelectionState(groupNode) {
 
 function renderProviderList() {
   const root = document.getElementById("providers");
-  const groups = groupProviderConfigs(configs);
-  root.innerHTML = groups.map((group, groupIndex) => `
+  const allGroups = groupProviderConfigs(configs);
+  const searching = providerSearchTerms(providerSearchQuery).length > 0;
+  const visibleIds = new Set(filterProvidersBySearch(configs, providerSearchQuery).map((config) => config.id));
+  const groups = allGroups
+    .map((group) => ({ ...group, providers: group.providers.filter((config) => visibleIds.has(config.id)) }))
+    .filter((group) => group.providers.length);
+  root.innerHTML = groups.length ? groups.map((group) => {
+    const groupIndex = allGroups.findIndex((item) => item.name === group.name);
+    const allGroupProviders = allGroups[groupIndex]?.providers || [];
+    return `
     <div class="provider-group" data-provider-group="${escapeHtml(group.name)}">
       <div class="provider-group-head">
         <label class="selection-control group-selection">
           <input type="checkbox" data-group-select aria-label="选择 ${escapeHtml(group.label)} 分组中的所有 Provider">
           <span class="visually-hidden">选择 ${escapeHtml(group.label)} 分组</span>
         </label>
-        <button type="button" class="drag-handle group-drag" draggable="true" data-drag-group title="拖动分组" aria-label="拖动 ${escapeHtml(group.label)} 分组">≡</button>
+        <button type="button" class="drag-handle group-drag" draggable="${!searching}" data-drag-group data-layout-disabled="${searching}" ${searching ? "disabled" : ""} title="拖动分组" aria-label="拖动 ${escapeHtml(group.label)} 分组">≡</button>
         <h3>${escapeHtml(group.label)}</h3>
-        <span class="provider-count">${group.providers.length}</span>
+        <span class="provider-count">${searching ? `${group.providers.length}/${allGroupProviders.length}` : group.providers.length}</span>
         <div class="group-tools">
           ${group.name ? `<div class="group-actions">
             <button type="button" data-group-action="rename">重命名</button>
             <button type="button" data-group-action="delete">删除分组</button>
           </div>` : ""}
           <div class="layout-actions group-layout-actions">
-            ${layoutButton("group-up", `上移 ${group.label} 分组`, "↑", groupIndex === 0)}
-            ${layoutButton("group-down", `下移 ${group.label} 分组`, "↓", groupIndex === groups.length - 1)}
+            ${layoutButton("group-up", `上移 ${group.label} 分组`, "↑", searching || groupIndex === 0)}
+            ${layoutButton("group-down", `下移 ${group.label} 分组`, "↓", searching || groupIndex === allGroups.length - 1)}
           </div>
         </div>
       </div>
       <div class="provider-group-list">
-        ${group.providers.map((config, providerIndex) => {
+        ${group.providers.map((config) => {
+          const allProviderIndex = allGroupProviders.findIndex((item) => item.id === config.id);
           const builtin = isBuiltinProviderId(config.id);
           const selected = selectedProviderIds.has(config.id);
           return `<div class="provider-row ${selected ? "selected" : ""}" data-provider="${escapeHtml(config.id)}">
@@ -412,7 +423,7 @@ function renderProviderList() {
               <input type="checkbox" data-provider-select ${selected ? "checked" : ""} aria-label="选择 ${escapeHtml(config.name)}">
               <span class="visually-hidden">选择 ${escapeHtml(config.name)}</span>
             </label>
-            <button type="button" class="drag-handle" draggable="true" data-provider-drag title="拖动排序" aria-label="拖动 ${escapeHtml(config.name)}">≡</button>
+            <button type="button" class="drag-handle" draggable="${!searching}" data-provider-drag data-layout-disabled="${searching}" ${searching ? "disabled" : ""} title="拖动排序" aria-label="拖动 ${escapeHtml(config.name)}">≡</button>
             <label class="checkbox-label">
               <input type="checkbox" data-provider-toggle ${config.enabled ? "checked" : ""}>
               启用
@@ -425,8 +436,8 @@ function renderProviderList() {
               <div class="provider-url" title="${escapeHtml(config.targetUrl)}">${escapeHtml(config.targetUrl)}</div>
             </div>
             <div class="layout-actions provider-layout-actions">
-              ${layoutButton("provider-up", `上移 ${config.name}`, "↑", providerIndex === 0)}
-              ${layoutButton("provider-down", `下移 ${config.name}`, "↓", providerIndex === group.providers.length - 1)}
+              ${layoutButton("provider-up", `上移 ${config.name}`, "↑", searching || allProviderIndex === 0)}
+              ${layoutButton("provider-down", `下移 ${config.name}`, "↓", searching || allProviderIndex === allGroupProviders.length - 1)}
             </div>
             <div class="provider-actions">
               <button type="button" data-provider-action="edit">编辑</button>
@@ -438,7 +449,11 @@ function renderProviderList() {
           </div>`;
         }).join("")}
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("") : `<div class="empty-state">${configs.length ? "未找到匹配的 Provider" : "没有 Provider 配置"}</div>`;
+  document.getElementById("provider-search-meta").textContent = providerSearchQuery.trim()
+    ? `${visibleIds.size} / ${configs.length} 个 Provider`
+    : `${configs.length} 个 Provider`;
   root.querySelectorAll("[data-provider-group]").forEach(updateGroupSelectionState);
   root.querySelectorAll("button").forEach((button) => {
     button.disabled = activeOperation || button.dataset.layoutDisabled === "true";
@@ -1406,6 +1421,10 @@ if (typeof document !== "undefined") {
   document.getElementById("providers").addEventListener("dragover", handleLayoutDragOver);
   document.getElementById("providers").addEventListener("drop", handleLayoutDrop);
   document.getElementById("providers").addEventListener("dragend", clearDragState);
+  document.getElementById("provider-search").addEventListener("input", (event) => {
+    providerSearchQuery = event.target.value;
+    renderProviderList();
+  });
   document.getElementById("source-form").addEventListener("click", (event) => {
     const button = event.target.closest("[data-editor-action]");
     if (button) handleEditorAction(button);

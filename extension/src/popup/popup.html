@@ -22,6 +22,13 @@
     <progress id="refresh-progress" class="refresh-progress" max="1" value="0" hidden></progress>
   </header>
   <main>
+    <div class="provider-search-bar">
+      <label class="provider-search-field">
+        <span class="visually-hidden">搜索 Provider</span>
+        <input id="provider-search" type="search" placeholder="搜索 Provider" autocomplete="off" spellcheck="false">
+      </label>
+      <small id="provider-search-meta" class="provider-search-meta" aria-live="polite"></small>
+    </div>
     <section id="provider-list" class="provider-list"></section>
   </main>
   <script type="module" src="./popup.js"></script>

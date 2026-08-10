@@ -38,10 +38,18 @@
       <div><strong id="attention-count">0</strong><span>需要处理</span></div>
       <p id="refresh-meta">正在读取本地快照...</p>
     </section>
+    <div class="provider-search-bar">
+      <label class="provider-search-field">
+        <span class="visually-hidden">搜索 Provider</span>
+        <input id="provider-search" type="search" placeholder="搜索 Provider" autocomplete="off" spellcheck="false">
+      </label>
+      <small id="provider-search-meta" class="provider-search-meta" aria-live="polite"></small>
+    </div>
     <section id="provider-groups" class="provider-groups" aria-live="polite"></section>
   </main>
   <script src="/static/config-events.js"></script>
   <script src="/static/api.js"></script>
+  <script src="/static/provider-search.js"></script>
   <script src="/static/dashboard.js"></script>
 </body>
 </html>

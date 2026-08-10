@@ -34,6 +34,13 @@
           <p>列表顺序会同步到主页面；可跨分组调整顺序。</p>
         </div>
       </div>
+      <div class="provider-search-bar settings-provider-search">
+        <label class="provider-search-field">
+          <span class="visually-hidden">搜索 Provider</span>
+          <input id="provider-search" type="search" placeholder="搜索 Provider" autocomplete="off" spellcheck="false">
+        </label>
+        <small id="provider-search-meta" class="provider-search-meta" aria-live="polite"></small>
+      </div>
       <div class="bulk-bar">
         <label class="check-field"><input id="select-all" type="checkbox"><span>全选</span></label>
         <input id="bulk-group" type="text" list="group-options" placeholder="分组名称；留空为未分组" maxlength="200">
@@ -164,6 +171,7 @@
   </dialog>
   <script src="/static/config-events.js"></script>
   <script src="/static/api.js"></script>
+  <script src="/static/provider-search.js"></script>
   <script src="/static/settings.js"></script>
 </body>
 </html>

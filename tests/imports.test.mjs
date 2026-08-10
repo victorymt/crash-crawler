@@ -192,8 +192,27 @@ test("provider grouping is exposed in settings and the popup", async () => {
   assert.match(optionsScript, /data-drag-group/);
   assert.match(optionsScript, /data-provider-drag/);
   assert.match(optionsScript, /config:save/);
+  assert.match(optionsScript, /filterProvidersBySearch/);
+  assert.match(popupScript, /filterProvidersBySearch/);
+  assert.match(popupScript, /if \(!searching\) syncGroupCollapseState\(groups\)/);
+  assert.match(popupScript, /const collapsed = !searching && collapsedGroups\.has\(group\.name\)/);
+  assert.match(popupScript, /classList\.toggle\("collapsed", collapsed\)/);
+  assert.doesNotMatch(popupScript, /else collapsedGroups\.add\(groupName\);\s*render\(\)/);
+  assert.match(popupScript, /getElementById\("provider-list"\)\.scrollTop = 0/);
   assert.match(popupScript, /groupProviderConfigs/);
   assert.match(popupScript, /data-toggle-provider-group/);
+
+  const optionsHtml = await readFile(new URL("../extension/src/options/options.html", import.meta.url), "utf8");
+  const popupHtml = await readFile(new URL("../extension/src/popup/popup.html", import.meta.url), "utf8");
+  const popupCss = await readFile(new URL("../extension/src/popup/popup.css", import.meta.url), "utf8");
+  assert.match(optionsHtml, /id="provider-search"/);
+  assert.match(popupHtml, /id="provider-search"/);
+  assert.match(popupCss, /body \{[^}]*width:\s*720px;[^}]*height:\s*600px/s);
+  assert.doesNotMatch(popupCss, /width:\s*100vw/);
+  assert.doesNotMatch(popupCss, /max-(?:width|height):\s*100v[wh]/);
+  assert.match(popupCss, /grid-template-rows:\s*auto minmax\(0, 1fr\)/);
+  assert.match(popupCss, /scrollbar-gutter:\s*stable/);
+  assert.match(popupCss, /\.provider-search-field input \{[^}]*min-height:\s*32px/s);
 });
 
 test("options page exposes export all sources control", async () => {
