@@ -9,6 +9,7 @@ import {
   parseGenericSelectorResults,
   formatCurrencyAmount,
   formatQuotaValue,
+  htmlTokens,
   parseOpencodeLegacy,
   parsePercent,
   parseSiliconflowBalanceTokens,
@@ -44,6 +45,37 @@ test("parseOpencodeLegacy", () => {
   assert.equal(result.usage.length, 3);
   assert.equal(result.usage[0].percent, "23%");
   assert.equal(result.usage[2].reset_in, "8 天 19 小时");
+});
+
+test("parseOpencodeLegacy handles the current English Go dashboard", () => {
+  const tokens = htmlTokens(`
+    <p>You are subscribed to OpenCode Go.</p>
+    <div data-slot="usage-item">
+      <span data-slot="usage-label">Rolling Usage</span>
+      <span data-slot="usage-value">0<!-- -->%</span>
+      <span data-slot="reset-time">Resets in <!-- -->5 hours 0 minutes</span>
+    </div>
+    <div data-slot="usage-item">
+      <span data-slot="usage-label">Weekly Usage</span>
+      <span data-slot="usage-value">67<!-- -->%</span>
+      <span data-slot="reset-time">Resets in <!-- -->17 hours 26 minutes</span>
+    </div>
+    <div data-slot="usage-item">
+      <span data-slot="usage-label">Monthly Usage</span>
+      <span data-slot="usage-value">72<!-- -->%</span>
+      <span data-slot="reset-time">Resets in <!-- -->13 days 5 hours</span>
+    </div>
+  `);
+  const result = parseOpencodeLegacy(tokens, "https://opencode.ai/workspace/wrk_test/go");
+
+  assert.equal(result.subscribed, true);
+  assert.deepEqual(result.usage.map((item) => item.type), ["滚动用量", "每周用量", "每月用量"]);
+  assert.deepEqual(result.usage.map((item) => item.percent), ["0%", "67%", "72%"]);
+  assert.deepEqual(result.usage.map((item) => item.reset_in), [
+    "5 hours 0 minutes",
+    "17 hours 26 minutes",
+    "13 days 5 hours"
+  ]);
 });
 
 test("parseDeepseekBalance", () => {

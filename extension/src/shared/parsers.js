@@ -37,7 +37,25 @@ export const NEWAPI_LOGIN_HINTS = [
   "登录 / 注册"
 ];
 export const SUB2API_LOGIN_HINTS = ["/login", "登录", "用户登录", "Authorization header is required"];
-export const OPENCODE_USAGE_TYPES = ["滚动用量", "每周用量", "每月用量"];
+export const OPENCODE_USAGE_TYPES = [
+  "滚动用量",
+  "每周用量",
+  "每月用量",
+  "Rolling Usage",
+  "Weekly Usage",
+  "Monthly Usage"
+];
+
+const OPENCODE_USAGE_LABELS = new Map([
+  ["滚动用量", "滚动用量"],
+  ["每周用量", "每周用量"],
+  ["每月用量", "每月用量"],
+  ["rolling usage", "滚动用量"],
+  ["weekly usage", "每周用量"],
+  ["monthly usage", "每月用量"]
+]);
+const OPENCODE_SUBSCRIBED_HINTS = ["您已订阅 OpenCode Go", "You are subscribed to OpenCode Go"];
+const OPENCODE_RESET_PREFIXES = ["重置于", "Resets in"];
 
 export function htmlTokens(html) {
   const text = String(html || "")
@@ -69,20 +87,35 @@ export function parsePercent(value) {
 function nextNonUsageToken(tokens, start) {
   for (let idx = start; idx < tokens.length; idx += 1) {
     const token = String(tokens[idx] || "").trim();
-    if (token && !OPENCODE_USAGE_TYPES.includes(token)) {
+    if (token && !opencodeUsageLabel(token)) {
       return [token, idx];
     }
   }
   return [null, start];
 }
 
+function opencodeUsageLabel(value) {
+  const normalized = String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
+  return OPENCODE_USAGE_LABELS.get(normalized) || null;
+}
+
+function opencodeResetText(value) {
+  const token = String(value || "").trim();
+  const prefix = OPENCODE_RESET_PREFIXES.find((item) => token.toLowerCase().startsWith(item.toLowerCase()));
+  return prefix ? token.slice(prefix.length).trim() : null;
+}
+
 export function parseOpencodeLegacy(tokens, url) {
   const joined = tokens.join("\n");
-  const result = { url, subscribed: joined.includes("您已订阅 OpenCode Go"), usage: [] };
+  const result = {
+    url,
+    subscribed: OPENCODE_SUBSCRIBED_HINTS.some((hint) => joined.includes(hint)),
+    usage: []
+  };
   let idx = 0;
   while (idx < tokens.length) {
-    const usageType = tokens[idx];
-    if (!OPENCODE_USAGE_TYPES.includes(usageType)) {
+    const usageType = opencodeUsageLabel(tokens[idx]);
+    if (!usageType) {
       idx += 1;
       continue;
     }
@@ -105,8 +138,8 @@ export function parseOpencodeLegacy(tokens, url) {
     }
     for (let lookahead = idx; lookahead < Math.min(idx + 6, tokens.length); lookahead += 1) {
       const token = tokens[lookahead];
-      if (token.startsWith("重置于")) {
-        const resetText = token.replace(/^重置于/, "").trim();
+      const resetText = opencodeResetText(token);
+      if (resetText != null) {
         if (resetText) {
           current.reset_in = resetText;
           idx = lookahead + 1;

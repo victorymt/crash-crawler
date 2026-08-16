@@ -195,6 +195,12 @@ test("storage preserves builtin OpenCode workspace URL customizations", async ()
   assert.equal(reloaded.targetUrl, workspace);
   assert.equal(reloaded.type, "opencode");
 
+  const workspaceRoot = "https://opencode.ai/workspace/wrk_custom";
+  const savedRoot = await saveProviderConfig({ ...saved, targetUrl: workspaceRoot });
+  assert.equal(savedRoot.targetUrl, `${workspaceRoot}/go`);
+  const reloadedRoot = (await getProviderConfigs()).find((item) => item.id === "opencode-go");
+  assert.equal(reloadedRoot.targetUrl, `${workspaceRoot}/go`);
+
   globalThis.chrome = originalChrome;
 });
 

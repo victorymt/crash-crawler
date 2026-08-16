@@ -723,12 +723,16 @@ async function tokensFromUrl(url, loginHints, loginError, options = {}) {
 }
 
 async function collectOpenCode(config, context) {
-  const main = await tokensFromUrl(
+  let main = await tokensFromUrl(
     config.targetUrl,
     OPENCODE_LOGIN_HINTS,
     "Current browser is not logged in to opencode.ai",
     { collectionContext: context }
   );
+  if (/\b5\d\d\s*\|\s*Internal Server Error\b/i.test(main.tokens.join("\n"))) {
+    const retry = await fetchText(config.targetUrl);
+    main = { url: retry.url, tokens: htmlTokens(retry.text) };
+  }
   const legacy = parseOpencodeLegacy(main.tokens, main.url);
   try {
     const billing = await fetchText(deriveOpencodeBillingUrl(config.targetUrl));

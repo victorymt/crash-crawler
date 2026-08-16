@@ -111,6 +111,15 @@ function safeUrl(value) {
   }
 }
 
+function normalizeOpencodeTargetUrl(value) {
+  const parsed = safeUrl(value);
+  if (!parsed || !/^\/workspace\/[^/]+\/?$/.test(parsed.pathname)) return value;
+  parsed.pathname = `${parsed.pathname.replace(/\/$/, "")}/go`;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
 function urlWithPath(value, path) {
   const parsed = safeUrl(value);
   if (!parsed) return value;
@@ -578,6 +587,9 @@ export function normalizeProviderConfig(raw) {
   }
   if (config.type === "sub2api" || isSub2ApiTemplateRequest(raw)) {
     return validateProviderConfig(withSub2ApiTemplate(config, raw));
+  }
+  if (config.type === "opencode") {
+    config.targetUrl = normalizeOpencodeTargetUrl(config.targetUrl);
   }
   return validateProviderConfig(config);
 }
