@@ -10,7 +10,6 @@ import re
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.cookiejar import Cookie, CookieJar
@@ -66,6 +65,21 @@ from provider_runtime.errors import (
     ParserNeedsFixtureError,
     ProviderError,
     RefreshBusyError,
+)
+from provider_runtime.opencode import (
+    next_non_usage_token as _runtime_next_non_usage_token,
+    parse_balance_tokens as _runtime_parse_balance_tokens,
+    parse_legacy as _runtime_parse_opencode_legacy,
+    reset_text as _runtime_reset_text,
+    usage_label as _runtime_usage_label,
+)
+from provider_runtime.generic import (
+    parse_page_tokens as _runtime_parse_generic_page_tokens,
+    parse_selector_results as _runtime_parse_generic_selector_results,
+)
+from provider_runtime.refresh import (
+    refresh_all_configs as _runtime_refresh_all_configs,
+    refresh_channel_configs as _runtime_refresh_channel_configs,
 )
 
 BROWSEROS_SOURCE_PROFILE_DIR = os.environ.get(
@@ -1156,25 +1170,15 @@ def request_html(url: str, cookies: list[dict[str, Any]], login_hints: tuple[str
 
 
 def next_non_usage_token(tokens: list[str], start: int) -> tuple[str | None, int]:
-    for idx in range(start, len(tokens)):
-        token = tokens[idx].strip()
-        if token and token not in OPENCODE_USAGE_TYPES:
-            return token, idx
-    return None, start
+    return _runtime_next_non_usage_token(tokens, start)
 
 
 def opencode_usage_label(value: Any) -> str | None:
-    normalized = " ".join(str(value or "").strip().split()).casefold()
-    return OPENCODE_USAGE_LABELS.get(normalized)
+    return _runtime_usage_label(value)
 
 
 def opencode_reset_text(value: Any) -> str | None:
-    token = str(value or "").strip()
-    normalized = token.casefold()
-    for prefix in OPENCODE_RESET_PREFIXES:
-        if normalized.startswith(prefix.casefold()):
-            return token[len(prefix):].strip()
-    return None
+    return _runtime_reset_text(value)
 
 
 def parse_percent(value: str | None) -> int | None:
@@ -1278,166 +1282,11 @@ def _format_quota_value(used: Any, limit: Any, currency: Any = None, symbol: Any
 
 
 def parse_generic_page_tokens(tokens: list[str], parser_rules: dict[str, Any]) -> dict[str, Any]:
-    balances: list[dict[str, Any]] = []
-    usage: list[dict[str, Any]] = []
-    text_metrics: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
-
-    def matches(rule: dict[str, Any]) -> Iterator[tuple[re.Match[str], int]]:
-        pattern = _rule_regex(rule)
-        if pattern:
-            for index, token in enumerate(tokens):
-                match = pattern.search(str(token or "").strip())
-                if match:
-                    yield match, index
-
-    for rule in parser_rules.get("balances", []):
-        if rule.get("selector"):
-            continue
-        for match, _ in matches(rule):
-            label = str(rule.get("label") or _match_group(match, rule.get("labelGroup")) or "余额")
-            amount = _match_group(match, rule.get("valueGroup"), 1)
-            key = ("balance", label, amount)
-            if not amount or key in seen:
-                continue
-            seen.add(key)
-            balances.append(balance_metric(str(rule.get("key") or rule.get("id") or "balance"), label, normalize_amount(amount), rule.get("currency")))
-            if rule.get("limit") and len(balances) >= int(rule["limit"]):
-                break
-
-    for rule in parser_rules.get("quotas", []):
-        if rule.get("selector") or rule.get("usedSelector") or rule.get("limitSelector"):
-            continue
-        for match, token_index in matches(rule):
-            used_raw = _match_group(match, rule.get("usedGroup"), 1)
-            limit_raw = _match_group(match, rule.get("limitGroup"), 2)
-            try:
-                used, limit = float(used_raw), float(limit_raw)
-            except ValueError:
-                continue
-            if limit <= 0:
-                continue
-            label = str(rule.get("label") or _match_group(match, rule.get("labelGroup")) or "用量")
-            value = _format_quota_value(used_raw, limit_raw, rule.get("currency"), rule.get("symbol"))
-            key = ("usage", label, value)
-            if key in seen:
-                continue
-            seen.add(key)
-            reset_in = None
-            reset_pattern = _rule_regex(rule, "resetPattern", "resetFlags")
-            if reset_pattern:
-                lookahead = int(rule.get("resetLookahead") or 6)
-                for token in tokens[token_index:token_index + lookahead] + tokens:
-                    reset_match = reset_pattern.search(token)
-                    if reset_match:
-                        reset_in = _match_group(reset_match, rule.get("resetGroup"), 1)
-                        break
-            usage.append(usage_metric(str(rule.get("key") or rule.get("id") or "usage"), label, round(used / limit * 100), value, reset_in))
-            if rule.get("limit") and len(usage) >= int(rule["limit"]):
-                break
-
-    for rule in parser_rules.get("textMetrics", []):
-        if rule.get("selector"):
-            continue
-        for match, _ in matches(rule):
-            value = str(rule.get("staticValue")) if rule.get("staticValue") is not None else _match_group(match, rule.get("valueGroup"), 1)
-            label = str(rule.get("label") or _match_group(match, rule.get("labelGroup")) or "指标")
-            key = ("text", label, value)
-            if not value or key in seen:
-                continue
-            seen.add(key)
-            text_metrics.append(text_metric(str(rule.get("key") or rule.get("id") or f"metric_{len(text_metrics) + 1}"), label, value))
-            if rule.get("limit") and len(text_metrics) >= int(rule["limit"]):
-                break
-
-    return {"balances": balances, "usage": usage, "textMetrics": text_metrics, "metrics": balances + usage + text_metrics}
+    return _runtime_parse_generic_page_tokens(tokens, parser_rules)
 
 
 def parse_generic_selector_results(selector_results: dict[str, Any], parser_rules: dict[str, Any]) -> dict[str, Any]:
-    balances: list[dict[str, Any]] = []
-    usage: list[dict[str, Any]] = []
-    text_metrics: list[dict[str, Any]] = []
-    diagnostics: list[dict[str, Any]] = []
-
-    def first(values: Any) -> str:
-        return next((str(value).strip() for value in values or [] if str(value).strip()), "")
-
-    def diagnostic(rule: dict[str, Any], result: dict[str, Any], status: str, error: str | None = None) -> None:
-        diagnostics.append({
-            "ruleId": rule.get("id"),
-            "label": rule.get("label") or rule.get("id"),
-            "pageId": rule.get("pageId") or "main",
-            "status": status,
-            "matchCount": result.get("matchCount", 0),
-            "samples": (result.get("values") or [])[:3],
-            "error": error,
-        })
-
-    for rule in parser_rules.get("balances", []):
-        if not rule.get("selector"):
-            continue
-        result = selector_results.get(rule.get("id"), {})
-        amount = _selector_value(first(result.get("values")), rule, rule.get("valueGroup", 1))
-        if not amount:
-            diagnostic(rule, result, "not_found")
-            continue
-        balances.append(balance_metric(str(rule.get("key") or rule.get("id") or "balance"), str(rule.get("label") or "余额"), normalize_amount(amount), rule.get("currency")))
-        diagnostic(rule, result, "matched")
-
-    for rule in parser_rules.get("quotas", []):
-        if not (rule.get("selector") or rule.get("usedSelector") or rule.get("limitSelector")):
-            continue
-        result = selector_results.get(rule.get("id"), {})
-        separate = rule.get("mode") == "separate" or rule.get("usedSelector") or rule.get("limitSelector")
-        if separate:
-            used_rule = {**rule, "pattern": rule.get("usedPattern") or rule.get("pattern"), "flags": rule.get("usedFlags") or rule.get("flags")}
-            limit_rule = {**rule, "pattern": rule.get("limitPattern") or rule.get("pattern"), "flags": rule.get("limitFlags") or rule.get("flags")}
-            used_raw = _selector_value(first(result.get("usedValues")), used_rule, rule.get("usedGroup", 1))
-            limit_raw = _selector_value(first(result.get("limitValues")), limit_rule, rule.get("limitGroup", 1))
-        else:
-            raw = first(result.get("values"))
-            pattern = _rule_regex(rule)
-            match = pattern.search(raw) if pattern else None
-            numbers = _numeric_values(raw)
-            used_raw = _match_group(match, rule.get("usedGroup"), 1) if match else (numbers[0] if numbers else "")
-            limit_raw = _match_group(match, rule.get("limitGroup"), 2) if match else (numbers[1] if len(numbers) > 1 else "")
-        try:
-            used, limit = float(used_raw), float(limit_raw)
-        except ValueError:
-            diagnostic(rule, result, "parse_failed", "Selected text did not contain a valid used/limit pair")
-            continue
-        if limit <= 0:
-            diagnostic(rule, result, "parse_failed", "Selected text did not contain a positive limit")
-            continue
-        reset_rule = {**rule, "pattern": rule.get("resetPattern"), "flags": rule.get("resetFlags") or rule.get("flags")}
-        reset_in = _selector_value(first(result.get("resetValues")), reset_rule, rule.get("resetGroup", 1), fallback_text=True)
-        usage.append(usage_metric(
-            str(rule.get("key") or rule.get("id") or "usage"),
-            str(rule.get("label") or "用量"),
-            round(used / limit * 100),
-            _format_quota_value(used_raw, limit_raw, rule.get("currency"), rule.get("symbol")),
-            reset_in or None,
-        ))
-        diagnostic(rule, result, "matched")
-
-    for rule in parser_rules.get("textMetrics", []):
-        if not rule.get("selector"):
-            continue
-        result = selector_results.get(rule.get("id"), {})
-        value = _selector_value(first(result.get("values")), rule, rule.get("valueGroup", 1), fallback_text=True)
-        if not value:
-            diagnostic(rule, result, "not_found")
-            continue
-        text_metrics.append(text_metric(str(rule.get("key") or rule.get("id") or f"metric_{len(text_metrics) + 1}"), str(rule.get("label") or "指标"), value))
-        diagnostic(rule, result, "matched")
-
-    return {
-        "balances": balances,
-        "usage": usage,
-        "textMetrics": text_metrics,
-        "metrics": balances + usage + text_metrics,
-        "diagnostics": diagnostics,
-    }
+    return _runtime_parse_generic_selector_results(selector_results, parser_rules)
 
 
 def generic_page_snapshot(config: ProviderConfig, url: str, parsed: dict[str, Any]) -> dict[str, Any]:
@@ -1549,53 +1398,7 @@ def blank_snapshot(
 
 
 def parse_opencode_legacy(tokens: list[str], url: str) -> dict[str, Any]:
-    joined = "\n".join(tokens)
-    result = {
-        "url": url,
-        "subscribed": any(hint in joined for hint in OPENCODE_SUBSCRIBED_HINTS),
-        "usage": [],
-    }
-
-    idx = 0
-    while idx < len(tokens):
-        usage_type = opencode_usage_label(tokens[idx])
-        if not usage_type:
-            idx += 1
-            continue
-
-        current: dict[str, Any] = {"type": usage_type, "percent": None, "reset_in": None}
-        result["usage"].append(current)
-
-        value, value_idx = next_non_usage_token(tokens, idx + 1)
-        if value is not None:
-            if re.fullmatch(r"\d+%", value):
-                current["percent"] = value
-                idx = value_idx + 1
-            elif re.fullmatch(r"\d+", value):
-                suffix, suffix_idx = next_non_usage_token(tokens, value_idx + 1)
-                if suffix == "%":
-                    current["percent"] = f"{value}%"
-                    idx = suffix_idx + 1
-                else:
-                    idx = value_idx + 1
-
-        for lookahead in range(idx, min(idx + 6, len(tokens))):
-            token = tokens[lookahead]
-            reset_text = opencode_reset_text(token)
-            if reset_text is not None:
-                if reset_text:
-                    current["reset_in"] = reset_text
-                    idx = lookahead + 1
-                else:
-                    reset_value, reset_idx = next_non_usage_token(tokens, lookahead + 1)
-                    if reset_value is not None:
-                        current["reset_in"] = reset_value
-                        idx = reset_idx + 1
-                break
-
-    if not result["usage"]:
-        raise ParserNeedsFixtureError("usage data was not found in the opencode HTML")
-    return result
+    return _runtime_parse_opencode_legacy(tokens, url)
 
 
 def opencode_snapshot(config: ProviderConfig, legacy: dict[str, Any]) -> dict[str, Any]:
@@ -1638,28 +1441,7 @@ def derive_opencode_billing_url(url: str) -> str:
 
 
 def parse_opencode_balance_tokens(tokens: list[str]) -> list[dict[str, Any]]:
-    balances = []
-    seen: set[tuple[str, str]] = set()
-    money_re = re.compile(r"([$¥￥])\s*(\d+(?:\.\d+)?)")
-    keywords = ("余额", "balance", "Balance", "可用余额", "充值", "credit", "Credit")
-
-    for idx, token in enumerate(tokens):
-        window = tokens[max(0, idx - 2) : min(len(tokens), idx + 3)]
-        if not any(word in "\n".join(window) for word in keywords):
-            continue
-        for item in window:
-            match = money_re.search(item)
-            if not match:
-                continue
-            symbol, amount = match.groups()
-            currency = "USD" if symbol == "$" else "CNY"
-            label = token if any(word in token for word in keywords) else "余额"
-            key = (label, amount)
-            if key in seen:
-                continue
-            seen.add(key)
-            balances.append(balance_metric("balance", label, amount, currency))
-    return balances
+    return _runtime_parse_balance_tokens(tokens)
 
 
 def parse_deepseek_tokens(tokens: list[str], url: str, config: ProviderConfig) -> dict[str, Any]:
@@ -3654,62 +3436,16 @@ class ProviderManager:
         progress: Callable[[str, ProviderConfig, dict[str, Any] | None], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> list[dict[str, Any]]:
-        results: dict[str, dict[str, Any]] = {}
-        browseros_ids = [
-            config.id for config in enabled if uses_live_browseros(config)
-        ]
-        api_ids = [
-            config.id for config in enabled if not uses_live_browseros(config)
-        ]
-
-        configs_by_id = {config.id: config for config in enabled}
-
-        def refresh_one(
-            provider_id: str,
-            browser: BrowserOSSession | None = None,
-        ) -> dict[str, Any]:
-            config = configs_by_id[provider_id]
-            if cancel_event and cancel_event.is_set():
-                snapshot = {
-                    "id": provider_id,
-                    "name": config.name,
-                    "type": config.type,
-                    "status": "cancelled",
-                    "error": "刷新已取消",
-                }
-                if progress:
-                    progress("completed", config, snapshot)
-                return snapshot
-            if progress:
-                progress("started", config, None)
-            try:
-                snapshot = self._refresh_config(config, browser=browser)
-            except Exception as exc:
-                if progress:
-                    progress("completed", config, {
-                        "id": provider_id,
-                        "status": "error",
-                        "error": str(exc),
-                    })
-                raise
-            if progress:
-                progress("completed", config, snapshot)
-            return snapshot
-
-        max_workers = max(1, len(api_ids))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = {pool.submit(refresh_one, provider_id): provider_id for provider_id in api_ids}
-            if browseros_ids:
-                with BrowserOSSession() as session:
-                    for provider_id in browseros_ids:
-                        results[provider_id] = refresh_one(
-                            provider_id, browser=session
-                        )
-            for future in as_completed(futures):
-                provider_id = futures[future]
-                results[provider_id] = future.result()
-
-        return [results[config.id] for config in enabled]
+        return _runtime_refresh_all_configs(
+            enabled,
+            refresh=lambda config, browser: self._refresh_config(
+                config, browser=browser
+            ),
+            browser_session_factory=BrowserOSSession,
+            uses_browser=uses_live_browseros,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
 
     def refresh_channels(
         self,
@@ -3746,59 +3482,16 @@ class ProviderManager:
         progress: Callable[[str, ProviderConfig, dict[str, Any] | None], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> list[dict[str, Any]]:
-        results: dict[str, dict[str, Any]] = {}
-        browseros_ids = [
-            config.id
-            for config in channel_configs
-            if uses_live_browseros(config)
-        ]
-        api_ids = [
-            config.id
-            for config in channel_configs
-            if not uses_live_browseros(config)
-        ]
-
-        def refresh_group(
-            provider_ids: list[str], session: BrowserOSSession | None
-        ) -> None:
-            for provider_id in provider_ids:
-                config = next(
-                    item for item in channel_configs if item.id == provider_id
-                )
-                if cancel_event and cancel_event.is_set():
-                    snapshot = {
-                        "id": provider_id,
-                        "name": config.name,
-                        "type": config.type,
-                        "status": "cancelled",
-                        "error": "刷新已取消",
-                    }
-                    if progress:
-                        progress("completed", config, snapshot)
-                    results[provider_id] = snapshot
-                    continue
-                if progress:
-                    progress("started", config, None)
-                try:
-                    snapshot = self._refresh_config(config, browser=session)
-                except Exception as exc:
-                    snapshot = {
-                        "id": provider_id,
-                        "name": config.name,
-                        "type": config.type,
-                        "status": "error",
-                        "error": str(exc),
-                    }
-                if progress:
-                    progress("completed", config, snapshot)
-                results[provider_id] = snapshot
-
-        if browseros_ids:
-            with BrowserOSSession() as session:
-                refresh_group(browseros_ids, session)
-        if api_ids:
-            refresh_group(api_ids, None)
-        return [results[config.id] for config in channel_configs]
+        return _runtime_refresh_channel_configs(
+            channel_configs,
+            refresh=lambda config, browser: self._refresh_config(
+                config, browser=browser
+            ),
+            browser_session_factory=BrowserOSSession,
+            uses_browser=uses_live_browseros,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
 
     def explore(self, provider_id: str) -> Path:
         return self.get_provider(provider_id).explore()

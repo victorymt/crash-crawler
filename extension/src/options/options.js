@@ -23,6 +23,7 @@ import {
 } from "../shared/provider_groups.js";
 import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
 import { clone, escapeHtml, uniqueId } from "./utils.js";
+import { createLocalSyncController } from "./local_sync_panel.js";
 
 let configs = [];
 let draftConfig = null;
@@ -33,7 +34,6 @@ let activeOperation = false;
 let dragState = null;
 const selectedProviderIds = new Set();
 let bulkTargetGroup = "";
-let localSyncSettings = null;
 let providerSearchQuery = "";
 
 function sendMessage(message) {
@@ -47,104 +47,6 @@ function setMessage(message, isError = false) {
   const node = document.getElementById("message");
   node.textContent = message || "";
   node.style.color = isError ? "#c2410c" : "";
-}
-
-function syncSummary(summary = {}) {
-  const parts = [`新增 ${summary.added || 0}`, `更新 ${summary.updated || 0}`, `未变化 ${summary.unchanged || 0}`];
-  if (summary.removed) parts.push(`删除 ${summary.removed}`);
-  return parts.join("，");
-}
-
-function renderLocalSyncSettings() {
-  if (!localSyncSettings) return;
-  document.getElementById("local-sync-url").value = localSyncSettings.url;
-  document.getElementById("local-sync-token").value = localSyncSettings.token;
-}
-
-async function readLocalSyncSettings() {
-  localSyncSettings = await getLocalSyncSettings();
-  renderLocalSyncSettings();
-}
-
-async function saveLocalSyncForm() {
-  localSyncSettings = await saveLocalSyncSettings({
-    url: document.getElementById("local-sync-url").value,
-    token: document.getElementById("local-sync-token").value
-  });
-  if (!await requestLocalSyncPermission(localSyncSettings.url)) {
-    throw new Error("未授予本地 Web 访问权限");
-  }
-  renderLocalSyncSettings();
-}
-
-async function pullFromLocalWeb() {
-  await saveLocalSyncForm();
-  const remote = await localSyncRequest(localSyncSettings, "/api/local-sync/config");
-  const mode = document.getElementById("local-sync-mode").value;
-  const preview = await previewProviderConfigs(remote.providers, { mode, allowBuiltins: true });
-  const confirmed = window.confirm(`本地 Web 配置版本 ${remote.revision}\n${syncSummary(preview.summary)}\n\n确认导入到扩展？`);
-  if (!confirmed) return;
-  const origins = remote.providers.flatMap(originsForConfig);
-  await requestOrigins(origins);
-  const response = await sendMessage({
-    type: "config:importProviders",
-    providers: remote.providers,
-    mode,
-    allowBuiltins: true
-  });
-  await load();
-  setMessage(`已从本地 Web 导入：${syncSummary(response.summary)}。`);
-}
-
-async function pushToLocalWeb() {
-  await saveLocalSyncForm();
-  const mode = document.getElementById("local-sync-mode").value;
-  const response = await sendMessage({ type: "config:get" });
-  const documentData = { schemaVersion: PROVIDER_SCHEMA_VERSION, providers: response.configs };
-  const preview = await localSyncRequest(localSyncSettings, "/api/local-sync/preview", {
-    method: "POST",
-    body: JSON.stringify({ document: documentData, importMode: mode })
-  });
-  const confirmed = window.confirm(`本地 Web 当前版本 ${preview.revision}\n${syncSummary(preview.summary)}\n\n确认推送到本地 Web？`);
-  if (!confirmed) return;
-  const applied = await localSyncRequest(localSyncSettings, "/api/local-sync/apply", {
-    method: "POST",
-    body: JSON.stringify({
-      document: documentData,
-      importMode: mode,
-      expectedRevision: preview.revision
-    })
-  });
-  const auth = await sendMessage({ type: "localSync:getAuthSessions" });
-  const authResult = await localSyncRequest(localSyncSettings, "/api/local-sync/auth", {
-    method: "POST",
-    body: JSON.stringify({ sessions: auth.sessions || [] })
-  });
-  const authText = authResult.synced
-    ? `，同步 ${authResult.synced} 个 Provider 登录会话`
-    : "，没有可同步的 Provider 登录会话";
-  setMessage(`已推送到本地 Web：${syncSummary(applied.summary)}${authText}。`);
-}
-
-function openLocalWebPairingPage() {
-  const url = document.getElementById("local-sync-url").value.trim() || "http://127.0.0.1:19765";
-  try {
-    const parsed = new URL(url);
-    window.open(`${parsed.origin}/settings#local-sync`, "_blank", "noopener,noreferrer");
-  } catch (error) {
-    setMessage(error.message || "本地 Web 地址无效", true);
-  }
-}
-
-function runLocalSync(operation, message) {
-  return withOperationLock(async () => {
-    try {
-      setMessage(message);
-      await operation();
-    } catch (error) {
-      setMessage(error.message || "同步失败", true);
-    }
-  });
 }
 
 export function pageProviderTemplate(existingConfigs) {
@@ -1367,6 +1269,22 @@ function handleEditorAction(button) {
 }
 
 if (typeof document !== "undefined") {
+  const localSyncController = createLocalSyncController({
+    document,
+    window,
+    schemaVersion: PROVIDER_SCHEMA_VERSION,
+    originsForConfig,
+    getLocalSyncSettings,
+    saveLocalSyncSettings,
+    requestLocalSyncPermission,
+    localSyncRequest,
+    previewProviderConfigs,
+    sendMessage,
+    requestOrigins,
+    load,
+    setMessage,
+    withOperationLock
+  });
   document.getElementById("save-global").addEventListener("click", saveGlobal);
   document.getElementById("clear-deepseek-key").addEventListener("click", clearDeepSeekKey);
   document.getElementById("add-page-provider").addEventListener("click", () => {
@@ -1438,19 +1356,19 @@ if (typeof document !== "undefined") {
     if (file) document.getElementById("import-json").value = await file.text();
   });
   document.getElementById("confirm-import").addEventListener("click", importSources);
-  document.getElementById("local-sync-pull").addEventListener("click", () => runLocalSync(
-    pullFromLocalWeb,
+  document.getElementById("local-sync-pull").addEventListener("click", () => localSyncController.run(
+    localSyncController.pull,
     "正在读取本地 Web 配置并生成预览..."
   ));
-  document.getElementById("local-sync-push").addEventListener("click", () => runLocalSync(
-    pushToLocalWeb,
+  document.getElementById("local-sync-push").addEventListener("click", () => localSyncController.run(
+    localSyncController.push,
     "正在读取扩展配置并生成 Web 预览..."
   ));
-  document.getElementById("local-sync-rotate").addEventListener("click", openLocalWebPairingPage);
+  document.getElementById("local-sync-rotate").addEventListener("click", localSyncController.openPairingPage);
   window.addEventListener("beforeunload", (event) => {
     if (!editorDirty) return;
     event.preventDefault();
     event.returnValue = "";
   });
-  Promise.all([load(), readLocalSyncSettings()]).catch((error) => setMessage(error.message, true));
+  Promise.all([load(), localSyncController.read()]).catch((error) => setMessage(error.message, true));
 }
