@@ -38,7 +38,6 @@ import { blankSnapshot } from "../shared/snapshots.js";
 import { getSecret } from "../shared/storage.js";
 import {
   PROVIDER_CAPABILITIES,
-  providerDefinitionTypes,
   providerSupportsCapability
 } from "../shared/provider_definitions.js";
 import {
@@ -64,7 +63,7 @@ import {
   withProviderAuthMutation
 } from "./auth_session.js";
 import { deleteSessionHint, getSessionHint, setSessionHint } from "./session_cache.js";
-import { createProviderRegistry } from "./registry.js";
+import { createProviderAdapters, providerTypeSupportsChannels } from "./adapters.js";
 
 const EZAICLUB_AUTH_TOKEN_KEY = "auth_token";
 const EZAICLUB_SESSION_HINT = "authToken";
@@ -1969,41 +1968,30 @@ async function ensureProviderPermission(config) {
   }
 }
 
-const providerAdapters = createProviderRegistry([
-  ["page", { collect: collectPageProvider }],
-  ["opencode", {
-    collect: (config, context) => context.runAttempt(
+const providerAdapters = createProviderAdapters({
+  page: collectPageProvider,
+  opencode: (config, context) => context.runAttempt(
       "opencode-http-or-page",
       "page",
       () => collectOpenCode(config, context)
-    )
-  }],
-  ["deepseek", {
-    collect: (config, context) => context.runAttempt(
+    ),
+  deepseek: (config, context) => context.runAttempt(
       "deepseek-api",
       "network",
       () => collectDeepSeek(config)
-    )
-  }],
-  ["ezaiclub", { collect: collectEzaiclub }],
-  ["siliconflow", { collect: collectSiliconFlow }],
-  ["newapi", { collect: collectNewApi }],
-  ["sub2api", { collect: collectSub2Api }]
-]);
-
-const registeredTypes = providerAdapters.types();
-const definedTypes = providerDefinitionTypes();
-if (registeredTypes.length !== definedTypes.length ||
-    registeredTypes.some((type, index) => type !== definedTypes[index])) {
-  throw new Error("Provider adapters do not match Provider definitions");
-}
+    ),
+  ezaiclub: collectEzaiclub,
+  siliconflow: collectSiliconFlow,
+  newapi: collectNewApi,
+  sub2api: collectSub2Api
+});
 
 export function providerAdapterTypes() {
   return providerAdapters.types();
 }
 
 export function providerSupportsChannels(type) {
-  return providerSupportsCapability(type, PROVIDER_CAPABILITIES.CHANNELS);
+  return providerTypeSupportsChannels(type);
 }
 
 export function channelProviderConfigs(configs) {

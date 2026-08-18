@@ -39,6 +39,14 @@ test("portable import accepts provider, array, and providers document", () => {
   const provider = fixture.valid[0].input;
   assert.deepEqual(providersFromImportDocument(provider), [provider]);
   assert.deepEqual(providersFromImportDocument([provider]), [provider]);
-  assert.deepEqual(providersFromImportDocument({ schemaVersion: 5, providers: [provider] }), [provider]);
+  for (const schemaVersion of fixture.importDocuments.acceptedVersions) {
+    assert.deepEqual(providersFromImportDocument({ schemaVersion, providers: [provider] }), [provider]);
+  }
+  for (const schemaVersion of fixture.importDocuments.rejectedVersions) {
+    assert.throws(
+      () => providersFromImportDocument({ schemaVersion, providers: [provider] }),
+      /Unsupported provider schemaVersion/
+    );
+  }
   assert.throws(() => providersFromImportDocument({ schemaVersion: 5 }), /providers array/);
 });

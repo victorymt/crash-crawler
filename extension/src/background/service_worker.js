@@ -29,6 +29,7 @@ import { clearProviderSessionHints } from "../providers/session_cache.js";
 import { getRefreshRun } from "./refresh_job_store.js";
 import { recoverRefreshRun, runRefreshBatch } from "./refresh_runner.js";
 import { configsForObservedUrl, syncVisitObserver } from "./visit_observer.js";
+import { createMessageCommandHandlers } from "./message_commands.js";
 
 export const AUTO_REFRESH_ALARM = "providers:autoRefresh";
 
@@ -517,110 +518,43 @@ if (globalThis.chrome?.alarms?.onAlarm) {
   });
 }
 
+const messageHandlers = createMessageCommandHandlers({
+  listProviders,
+  refreshProvider,
+  refreshAllProvidersExclusive,
+  refreshFailedProvidersExclusive,
+  getRefreshRun,
+  cancelRefreshBatch,
+  refreshChannelProvidersExclusive,
+  refreshFailedChannelProvidersExclusive,
+  getExtensionSettings,
+  saveExtensionSettings,
+  syncAutoRefreshAlarm,
+  getProviderConfigs,
+  collectLocalSyncAuthSessions,
+  mutateConfigs,
+  saveProviderConfigs,
+  syncVisitObserver,
+  syncBadgeFromStorage,
+  saveProviderConfig,
+  importProviderConfig,
+  importProviderConfigs,
+  deleteProviderConfig,
+  clearProviderSessionHints,
+  exportProviderConfig,
+  testProvider,
+  addDetectedProvider,
+  observedPageUrl,
+  refreshObservedProviders,
+  setSecret,
+  deleteSecret
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const run = async () => {
-    switch (message?.type) {
-      case "providers:list":
-        return listProviders();
-      case "providers:refresh":
-        return { provider: await refreshProvider(message.providerId) };
-      case "providers:refreshAll":
-        {
-          const providers = await refreshAllProvidersExclusive({
-          trigger: "manual",
-          tabPolicy: "allow-hidden-tabs"
-          });
-          const run = await getRefreshRun();
-          return { providers, cancelled: run?.state === "cancelled" };
-        }
-      case "providers:refreshFailed":
-        return refreshFailedProvidersExclusive({
-          trigger: "manual-retry",
-          tabPolicy: "allow-hidden-tabs"
-        });
-      case "providers:refreshStatus":
-        return { refresh: await getRefreshRun() };
-      case "providers:cancelRefresh":
-        return { cancelled: cancelRefreshBatch() };
-      case "providers:refreshChannels":
-        return refreshChannelProvidersExclusive({
-          trigger: "manual-channels",
-          tabPolicy: "allow-hidden-tabs"
-        });
-      case "providers:refreshFailedChannels":
-        return refreshFailedChannelProvidersExclusive({
-          trigger: "manual-channels-retry",
-          tabPolicy: "allow-hidden-tabs"
-        });
-      case "settings:get":
-        return { settings: await getExtensionSettings() };
-      case "settings:save": {
-        const settings = await saveExtensionSettings(message.settings || {});
-        const alarm = await syncAutoRefreshAlarm(settings);
-        return { settings, alarm };
-      }
-      case "config:get":
-        return { configs: await getProviderConfigs() };
-      case "localSync:getAuthSessions": {
-        const configs = await getProviderConfigs();
-        return { sessions: await collectLocalSyncAuthSessions(configs) };
-      }
-      case "config:save": {
-        const configs = await mutateConfigs(() => saveProviderConfigs(message.configs || []));
-        await syncVisitObserver(configs);
-        await syncBadgeFromStorage();
-        return { configs };
-      }
-      case "config:saveProvider": {
-        const provider = await mutateConfigs(() => saveProviderConfig(message.provider));
-        await syncVisitObserver(await getProviderConfigs());
-        await syncBadgeFromStorage();
-        return { provider };
-      }
-      case "config:importProvider": {
-        const provider = await mutateConfigs(() => importProviderConfig(message.provider));
-        await syncVisitObserver(await getProviderConfigs());
-        await syncBadgeFromStorage();
-        return { provider };
-      }
-      case "config:importProviders": {
-        const providers = await mutateConfigs(() => importProviderConfigs(message.providers, {
-          mode: message.mode,
-          allowBuiltins: message.allowBuiltins === true
-        }));
-        await syncVisitObserver(await getProviderConfigs());
-        await syncBadgeFromStorage();
-        return { providers, summary: providers.summary };
-      }
-      case "config:deleteProvider": {
-        const configs = await mutateConfigs(() => deleteProviderConfig(message.providerId));
-        await clearProviderSessionHints(message.providerId);
-        await syncVisitObserver(configs);
-        await syncBadgeFromStorage();
-        return { configs };
-      }
-      case "config:exportProvider":
-        return { provider: await exportProviderConfig(message.providerId) };
-      case "providers:test":
-        return { provider: await testProvider(message.provider || message.providerId) };
-      case "providers:addCurrentPage":
-        return addDetectedProvider(message.page || {});
-      case "provider:pageObserved": {
-        const pageUrl = observedPageUrl(message, sender);
-        if (!pageUrl) throw new Error("invalid observed provider page");
-        return { providers: await refreshObservedProviders(pageUrl) };
-      }
-      case "secret:setDeepSeekKey":
-        if (message.value) {
-          await setSecret("deepseekApiKey", message.value);
-        }
-        return { ok: true };
-      case "secret:clearDeepSeekKey":
-        await deleteSecret("deepseekApiKey");
-        return { ok: true };
-      default:
-        throw new Error(`unknown message type: ${message?.type}`);
-    }
+    const command = messageHandlers[message?.type];
+    if (!command) throw new Error(`unknown message type: ${message?.type}`);
+    return command(message, sender);
   };
   run().then(
     (value) => sendResponse({ ok: true, ...value }),

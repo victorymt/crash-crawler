@@ -22,6 +22,7 @@ import {
   renameProviderGroup
 } from "../shared/provider_groups.js";
 import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
+import { clone, escapeHtml, uniqueId } from "./utils.js";
 
 let configs = [];
 let draftConfig = null;
@@ -40,10 +41,6 @@ function sendMessage(message) {
     if (!response?.ok) throw new Error(response?.error || "操作失败");
     return response;
   });
-}
-
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
 }
 
 function setMessage(message, isError = false) {
@@ -148,26 +145,6 @@ function runLocalSync(operation, message) {
       setMessage(error.message || "同步失败", true);
     }
   });
-}
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "\"": "&quot;",
-    "'": "&#39;"
-  })[char]);
-}
-
-function uniqueId(existingIds, base) {
-  let id = base;
-  let suffix = 2;
-  while (existingIds.has(id)) {
-    id = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  return id;
 }
 
 export function pageProviderTemplate(existingConfigs) {

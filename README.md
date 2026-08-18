@@ -385,6 +385,7 @@ Popup 主页面仍以 Provider 为主；点击“渠道”会打开独立的渠�
 回归测试：
 
 ```bash
-npm test
-uv run python -m unittest discover -p 'test_*.py'
+npm run test:all
 ```
+
+也可以分别运行 `npm test` 或 `npm run test:python`。Node 测试按文件串行执行，避免共享浏览器 mock 相互污染。

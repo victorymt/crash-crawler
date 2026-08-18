@@ -23,17 +23,30 @@ class ConfigStoreTests(unittest.TestCase):
                     validate_provider(ProviderConfig.from_dict(example["input"]))
 
     def test_import_document_accepts_all_portable_wrappers(self):
+        fixture = json.loads(
+            (Path(__file__).parent / "tests/fixtures/provider-config-contract.json").read_text(
+                encoding="utf-8"
+            )
+        )
         provider = {"id": "one"}
         self.assertEqual(providers_from_import_document(provider), [provider])
         self.assertEqual(providers_from_import_document([provider]), [provider])
-        self.assertEqual(
-            providers_from_import_document({"schemaVersion": 4, "providers": [provider]}),
-            [provider],
-        )
-        self.assertEqual(
-            providers_from_import_document({"schemaVersion": 5, "providers": [provider]}),
-            [provider],
-        )
+        for schema_version in fixture["importDocuments"]["acceptedVersions"]:
+            with self.subTest(schema_version=schema_version):
+                self.assertEqual(
+                    providers_from_import_document({
+                        "schemaVersion": schema_version,
+                        "providers": [provider],
+                    }),
+                    [provider],
+                )
+        for schema_version in fixture["importDocuments"]["rejectedVersions"]:
+            with self.subTest(schema_version=schema_version):
+                with self.assertRaisesRegex(ValueError, "Unsupported provider schemaVersion"):
+                    providers_from_import_document({
+                        "schemaVersion": schema_version,
+                        "providers": [provider],
+                    })
         with self.assertRaisesRegex(ValueError, "providers"):
             providers_from_import_document({"schemaVersion": 4})
 

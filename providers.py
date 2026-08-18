@@ -12,7 +12,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.cookiejar import Cookie, CookieJar
 from html.parser import HTMLParser
@@ -49,6 +48,25 @@ from provider_auth import (
     provider_auth_identity_from_value,
     public_provider_auth_state,
 )
+from provider_runtime.config import (
+    MAX_PROVIDER_NOTE_LENGTH,
+    PROVIDER_SCHEMA_VERSION,
+    ProviderConfig,
+    normalize_parser_rules,
+)
+from provider_runtime.browser import (
+    FRAME_REMOVED_RE,
+    evaluate_with_frame_retry,
+    goto_with_frame_retry,
+    is_transient_frame_error,
+)
+from provider_runtime.errors import (
+    MissingCookieError,
+    NotLoggedInError,
+    ParserNeedsFixtureError,
+    ProviderError,
+    RefreshBusyError,
+)
 
 BROWSEROS_SOURCE_PROFILE_DIR = os.environ.get(
     "BROWSEROS_SOURCE_PROFILE_DIR", str(Path.home() / ".config" / "browser-os")
@@ -67,57 +85,10 @@ CONFIG_FILE = Path(os.environ.get("PROVIDER_CONFIG", ROOT / "providers.local.jso
 CACHE_FILE = Path(os.environ.get("PROVIDER_CACHE", ROOT / ".provider-cache.json"))
 SECRET_FILE = Path(os.environ.get("PROVIDER_SECRETS", ROOT / ".provider-secrets.json"))
 DEFAULT_DUMP_DIR = Path(os.environ.get("PROVIDER_DUMP_DIR", ROOT / "dumps"))
-PROVIDER_SCHEMA_VERSION = 5
-MAX_PROVIDER_NOTE_LENGTH = 1000
 SUB2API_TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000
 
 _PROVIDER_AUTH_LOCKS_GUARD = threading.Lock()
 _PROVIDER_AUTH_LOCKS: dict[str, threading.RLock] = {}
-
-# Chromium may detach the main document while a single-page app replaces its
-# root document. Playwright reports this as a low-level frame error; callers
-# should retry the navigation/evaluation once instead of storing a permanent
-# provider failure.
-FRAME_REMOVED_RE = re.compile(
-    r"frame with id .* was removed|frame was detached|execution context was destroyed",
-    re.I,
-)
-
-
-def is_transient_frame_error(error: BaseException) -> bool:
-    return bool(FRAME_REMOVED_RE.search(str(error)))
-
-
-def evaluate_with_frame_retry(page, script: str, argument: Any = None) -> Any:
-    """Evaluate in the current page, recovering once from a detached frame."""
-    for attempt in range(2):
-        try:
-            return page.evaluate(script, argument)
-        except Exception as exc:
-            if not is_transient_frame_error(exc) or attempt:
-                raise
-            try:
-                page.reload(wait_until="domcontentloaded", timeout=30000)
-            except Exception:
-                # The next evaluation is still useful when the browser has
-                # already completed the replacement asynchronously.
-                pass
-    raise RuntimeError("unreachable")
-
-
-def goto_with_frame_retry(page, url: str, **kwargs: Any) -> Any:
-    """Navigate once more when an SPA detaches the current main frame."""
-    for attempt in range(2):
-        try:
-            return page.goto(url, **kwargs)
-        except Exception as exc:
-            if not is_transient_frame_error(exc) or attempt:
-                raise
-            try:
-                page.reload(wait_until="domcontentloaded", timeout=30000)
-            except Exception:
-                pass
-    raise RuntimeError("unreachable")
 
 REQUEST_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -168,7 +139,23 @@ SILICONFLOW_LOGIN_HINTS = (
     "Blazing-fast, cost-effective Generative AI cloud services",
     "SiliconFlow Ambassador Program",
 )
-OPENCODE_USAGE_TYPES = ("滚动用量", "每周用量", "每月用量")
+OPENCODE_USAGE_TYPES = (
+    "滚动用量", "每周用量", "每月用量",
+    "Rolling Usage", "Weekly Usage", "Monthly Usage",
+)
+OPENCODE_USAGE_LABELS = {
+    "滚动用量": "滚动用量",
+    "每周用量": "每周用量",
+    "每月用量": "每月用量",
+    "rolling usage": "滚动用量",
+    "weekly usage": "每周用量",
+    "monthly usage": "每月用量",
+}
+OPENCODE_SUBSCRIBED_HINTS = (
+    "您已订阅 OpenCode Go",
+    "You are subscribed to OpenCode Go",
+)
+OPENCODE_RESET_PREFIXES = ("重置于", "Resets in")
 
 DEFAULT_READY_PATTERN = re.compile(
     r"余额|可用|剩余|赠金|充值|券|优惠券|代金券|账单|费用|消费|有效|到期|"
@@ -195,26 +182,6 @@ SILICONFLOW_READY_PATTERN = re.compile(
 SECRET_LOCK = threading.RLock()
 
 
-class ProviderError(RuntimeError):
-    pass
-
-
-class RefreshBusyError(ProviderError):
-    pass
-
-
-class NotLoggedInError(ProviderError):
-    pass
-
-
-class MissingCookieError(ProviderError):
-    pass
-
-
-class ParserNeedsFixtureError(ProviderError):
-    pass
-
-
 class TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -224,154 +191,6 @@ class TextExtractor(HTMLParser):
         text = data.strip()
         if text:
             self.parts.append(text)
-
-
-def normalize_parser_rules(raw_rules: Any) -> dict[str, Any] | None:
-    if not isinstance(raw_rules, dict):
-        return None
-    normalized = dict(raw_rules)
-    normalized["loginHints"] = [
-        str(item) for item in raw_rules.get("loginHints", []) if item
-    ] if isinstance(raw_rules.get("loginHints", []), list) else []
-    normalized["readySelector"] = str(raw_rules.get("readySelector") or "")
-    for key, prefix in (
-        ("balances", "balance"),
-        ("quotas", "quota"),
-        ("textMetrics", "text"),
-    ):
-        source = raw_rules.get(key, [])
-        normalized[key] = [
-            {
-                **item,
-                "id": str(item.get("id") or f"{prefix}-{index + 1}"),
-                "pageId": str(item.get("pageId") or "main"),
-            }
-            for index, item in enumerate(source)
-            if isinstance(item, dict)
-        ] if isinstance(source, list) else []
-    return normalized
-
-
-@dataclass(frozen=True)
-class ProviderConfig:
-    id: str
-    name: str
-    type: str
-    target_url: str
-    enabled: bool = True
-    refresh_on_visit: bool = False
-    cookie_cache: str | None = None
-    api_key_env: str | None = None
-    secondary_urls: list[dict[str, str]] | None = None
-    mode: str = "page"
-    group: str = ""
-    recharge_ratio: float = 1.0
-    parser_rules: dict[str, Any] | None = None
-    quota_per_unit: float = 500000.0
-    note: str = ""
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ProviderConfig":
-        if not isinstance(data, dict):
-            raise ValueError("Provider config must be an object")
-        provider_id = str(data.get("id") or "").strip()
-        provider_type = str(data.get("type") or "").strip()
-        target_url = str(data.get("target_url") or data.get("targetUrl") or "").strip()
-        if not provider_id:
-            raise ValueError("Provider id is required")
-        if not provider_type:
-            raise ValueError(f"Provider {provider_id} type is required")
-        if not target_url:
-            raise ValueError(f"Provider {provider_id} target URL is required")
-        raw_note = data.get("note", "")
-        if raw_note is None:
-            raw_note = ""
-        if not isinstance(raw_note, str):
-            raise ValueError(f"Provider {provider_id} note must be a string")
-        note = raw_note.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if len(note) > MAX_PROVIDER_NOTE_LENGTH:
-            raise ValueError(
-                f"Provider {provider_id} note must be at most {MAX_PROVIDER_NOTE_LENGTH} characters"
-            )
-        cookie_cache = data.get("cookie_cache", data.get("cookieCache"))
-        secondary_urls = []
-        raw_secondary_urls = data.get("secondary_urls", data.get("secondaryUrls", []))
-        if not isinstance(raw_secondary_urls, list):
-            raise ValueError(f"Provider {provider_id} secondary URLs must be an array")
-        for index, item in enumerate(raw_secondary_urls):
-            if isinstance(item, str):
-                secondary_urls.append({"id": f"page-{index + 1}", "label": "打开详情页", "url": item})
-            elif isinstance(item, dict) and item.get("url"):
-                secondary_urls.append(
-                    {
-                        "id": str(item.get("id") or f"page-{index + 1}"),
-                        "label": str(item.get("label") or "打开详情页"),
-                        "url": str(item["url"]),
-                    }
-                )
-        return cls(
-            id=provider_id,
-            name=str(data.get("name") or provider_id),
-            type=provider_type,
-            target_url=target_url,
-            note=note,
-            enabled=bool(data.get("enabled", True)),
-            refresh_on_visit=(data.get("refresh_on_visit", data.get("refreshOnVisit")) is True),
-            cookie_cache=os.path.expanduser(str(cookie_cache)) if cookie_cache else None,
-            api_key_env=str(data.get("api_key_env", data.get("apiKeyEnv"))) if data.get("api_key_env", data.get("apiKeyEnv")) else None,
-            secondary_urls=secondary_urls,
-            mode=str(data.get("mode") or default_provider_mode(provider_type)),
-            group=str(data.get("group") or "").strip(),
-            recharge_ratio=float(data.get("recharge_ratio", data.get("rechargeRatio", 1)) or 1),
-            parser_rules=normalize_parser_rules(data.get("parser_rules", data.get("parserRules"))),
-            quota_per_unit=float(data.get("quota_per_unit", data.get("quotaPerUnit", 500000)) or 500000),
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "id": self.id,
-            "name": self.name,
-            "type": self.type,
-            "target_url": self.target_url,
-            "note": self.note,
-            "enabled": self.enabled,
-            "refresh_on_visit": self.refresh_on_visit,
-            "mode": self.mode,
-            "group": self.group,
-            "recharge_ratio": self.recharge_ratio,
-        }
-        if self.cookie_cache:
-            data["cookie_cache"] = self.cookie_cache
-        if self.api_key_env:
-            data["api_key_env"] = self.api_key_env
-        if self.secondary_urls:
-            data["secondary_urls"] = self.secondary_urls
-        if self.parser_rules:
-            data["parser_rules"] = self.parser_rules
-        if self.type == "newapi" or self.quota_per_unit != 500000:
-            data["quota_per_unit"] = self.quota_per_unit
-        return data
-
-    def to_portable_dict(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "schemaVersion": PROVIDER_SCHEMA_VERSION,
-            "id": self.id,
-            "name": self.name,
-            "note": self.note,
-            "group": self.group,
-            "type": self.type,
-            "targetUrl": self.target_url,
-            "rechargeRatio": self.recharge_ratio,
-            "enabled": self.enabled,
-            "refreshOnVisit": self.refresh_on_visit,
-            "secondaryUrls": self.secondary_urls or [],
-            "mode": self.mode,
-        }
-        if self.parser_rules is not None:
-            data["parserRules"] = self.parser_rules
-        if self.type == "newapi" or self.quota_per_unit != 500000:
-            data["quotaPerUnit"] = self.quota_per_unit
-        return data
 
 
 def now_iso() -> str:
@@ -1344,6 +1163,20 @@ def next_non_usage_token(tokens: list[str], start: int) -> tuple[str | None, int
     return None, start
 
 
+def opencode_usage_label(value: Any) -> str | None:
+    normalized = " ".join(str(value or "").strip().split()).casefold()
+    return OPENCODE_USAGE_LABELS.get(normalized)
+
+
+def opencode_reset_text(value: Any) -> str | None:
+    token = str(value or "").strip()
+    normalized = token.casefold()
+    for prefix in OPENCODE_RESET_PREFIXES:
+        if normalized.startswith(prefix.casefold()):
+            return token[len(prefix):].strip()
+    return None
+
+
 def parse_percent(value: str | None) -> int | None:
     if not value:
         return None
@@ -1717,12 +1550,16 @@ def blank_snapshot(
 
 def parse_opencode_legacy(tokens: list[str], url: str) -> dict[str, Any]:
     joined = "\n".join(tokens)
-    result = {"url": url, "subscribed": "您已订阅 OpenCode Go" in joined, "usage": []}
+    result = {
+        "url": url,
+        "subscribed": any(hint in joined for hint in OPENCODE_SUBSCRIBED_HINTS),
+        "usage": [],
+    }
 
     idx = 0
     while idx < len(tokens):
-        usage_type = tokens[idx]
-        if usage_type not in OPENCODE_USAGE_TYPES:
+        usage_type = opencode_usage_label(tokens[idx])
+        if not usage_type:
             idx += 1
             continue
 
@@ -1744,8 +1581,8 @@ def parse_opencode_legacy(tokens: list[str], url: str) -> dict[str, Any]:
 
         for lookahead in range(idx, min(idx + 6, len(tokens))):
             token = tokens[lookahead]
-            if token.startswith("重置于"):
-                reset_text = token.removeprefix("重置于").strip()
+            reset_text = opencode_reset_text(token)
+            if reset_text is not None:
                 if reset_text:
                     current["reset_in"] = reset_text
                     idx = lookahead + 1

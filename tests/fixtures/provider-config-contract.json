@@ -97,6 +97,10 @@
       }
     }
   ],
+  "importDocuments": {
+    "acceptedVersions": [1, 2, 3, 4, 5],
+    "rejectedVersions": [0, 6, 99]
+  },
   "invalid": [
     {
       "name": "non-string note",

@@ -1,0 +1,147 @@
+{
+  "providerDefinitions": [
+    { "type": "page", "defaultMode": "page", "capabilities": [] },
+    { "type": "opencode", "defaultMode": "http_then_page", "capabilities": [] },
+    { "type": "deepseek", "defaultMode": "api", "capabilities": ["api-only"] },
+    { "type": "ezaiclub", "defaultMode": "page", "capabilities": ["channels", "local-sync-auth"] },
+    { "type": "siliconflow", "defaultMode": "page", "capabilities": [] },
+    { "type": "newapi", "defaultMode": "api_then_page", "capabilities": ["auto-detect"] },
+    { "type": "sub2api", "defaultMode": "api_then_page", "capabilities": ["auto-detect", "channels", "local-sync-auth"] }
+  ],
+  "authSessions": [
+    {
+      "name": "normalized authenticated browser session",
+      "input": {
+        "providerId": " relay ",
+        "origin": "HTTPS://Relay.Example:443/dashboard",
+        "userId": " 42 ",
+        "username": " Alice ",
+        "authToken": " access ",
+        "refreshToken": " refresh ",
+        "expiresAt": "2000000",
+        "source": "browser_tab",
+        "generation": "2"
+      },
+      "expected": {
+        "schemaVersion": 1,
+        "providerId": "relay",
+        "origin": "https://relay.example",
+        "userId": "42",
+        "username": "Alice",
+        "authToken": "access",
+        "refreshToken": "refresh",
+        "expiresAt": "2000000",
+        "source": "browser_tab",
+        "generation": 2,
+        "updatedAt": "",
+        "verifiedAt": ""
+      },
+      "publicAt": 1000000,
+      "publicExpected": {
+        "status": "authenticated",
+        "source": "browser_tab",
+        "identityBound": true,
+        "generation": 2,
+        "expiresAt": 2000000,
+        "verifiedAt": null
+      }
+    }
+  ],
+  "opencode": [
+    {
+      "name": "Chinese dashboard",
+      "url": "https://opencode.ai/workspace/test/go",
+      "tokens": [
+        "您已订阅 OpenCode Go",
+        "滚动用量", "23%", "重置于 3 小时 3 分钟",
+        "每周用量", "19%", "重置于 6 天 7 小时",
+        "每月用量", "96%", "重置于 8 天 19 小时"
+      ],
+      "expected": {
+        "url": "https://opencode.ai/workspace/test/go",
+        "subscribed": true,
+        "usage": [
+          { "type": "滚动用量", "percent": "23%", "reset_in": "3 小时 3 分钟" },
+          { "type": "每周用量", "percent": "19%", "reset_in": "6 天 7 小时" },
+          { "type": "每月用量", "percent": "96%", "reset_in": "8 天 19 小时" }
+        ]
+      }
+    },
+    {
+      "name": "current English Go dashboard",
+      "url": "https://opencode.ai/workspace/test/go",
+      "tokens": [
+        "You are subscribed to OpenCode Go.",
+        "Rolling Usage", "0", "%", "Resets in 5 hours 0 minutes",
+        "Weekly Usage", "67%", "Resets in 17 hours 26 minutes",
+        "Monthly Usage", "72%", "Resets in 13 days 5 hours"
+      ],
+      "expected": {
+        "url": "https://opencode.ai/workspace/test/go",
+        "subscribed": true,
+        "usage": [
+          { "type": "滚动用量", "percent": "0%", "reset_in": "5 hours 0 minutes" },
+          { "type": "每周用量", "percent": "67%", "reset_in": "17 hours 26 minutes" },
+          { "type": "每月用量", "percent": "72%", "reset_in": "13 days 5 hours" }
+        ]
+      }
+    }
+  ],
+  "channels": [
+    {
+      "name": "Sub2API monitor and group matching",
+      "config": {
+        "id": "relay",
+        "name": "Relay",
+        "targetUrl": "https://relay.example/dashboard",
+        "rechargeRatio": 2
+      },
+      "monitors": {
+        "data": {
+          "items": [
+            {
+              "id": 4,
+              "name": "[0.25x]OpenAI backup",
+              "provider": "openai",
+              "primary_model": "gpt-5.6-sol",
+              "primary_status": "operational",
+              "primary_latency_ms": 3184,
+              "availability_7d": 95.12
+            },
+            {
+              "id": 6,
+              "name": "[0.06x]OpenAI welfare",
+              "provider": "openai",
+              "primary_model": "gpt-5.6-sol",
+              "primary_status": "operational",
+              "primary_latency_ms": 1628,
+              "availability_7d": 68.73
+            }
+          ]
+        }
+      },
+      "groups": {
+        "data": [
+          {
+            "name": "OpenAI",
+            "platforms": [
+              {
+                "platform": "openai",
+                "groups": [
+                  { "id": 4, "name": "[0.25x]OpenAI backup", "platform": "openai", "rate_multiplier": 0.25 },
+                  { "id": 21, "name": "[0.06x]OpenAI welfare", "platform": "openai", "rate_multiplier": 0.06 }
+                ],
+                "supported_models": [{ "name": "gpt-5.6-sol" }]
+              }
+            ]
+          }
+        ]
+      },
+      "rates": { "data": {} },
+      "expected": [
+        { "monitorId": 4, "groupId": 4, "effectiveMultiplier": 0.125, "rechargeRatio": 2 },
+        { "monitorId": 6, "groupId": 21, "effectiveMultiplier": 0.03, "rechargeRatio": 2 }
+      ]
+    }
+  ]
+}

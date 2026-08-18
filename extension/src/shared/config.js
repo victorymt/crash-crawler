@@ -64,6 +64,7 @@ export const DEFAULT_PROVIDER_CONFIGS = [
 ];
 
 export const PROVIDER_SCHEMA_VERSION = 5;
+export const SUPPORTED_PROVIDER_IMPORT_SCHEMA_VERSIONS = Object.freeze([1, 2, 3, 4, 5]);
 export const SUPPORTED_PROVIDER_TYPES = providerDefinitionTypes();
 export const BUILTIN_PROVIDER_IDS = DEFAULT_PROVIDER_CONFIGS.map((config) => config.id);
 
@@ -608,7 +609,10 @@ export function providersFromImportDocument(document) {
     throw new Error("Provider import must be an object or array");
   }
   const schemaVersion = document.schemaVersion ?? document.schema_version;
-  if (schemaVersion != null && ![1, 2, 3, PROVIDER_SCHEMA_VERSION].includes(schemaVersion)) {
+  if (
+    schemaVersion != null
+    && !SUPPORTED_PROVIDER_IMPORT_SCHEMA_VERSIONS.includes(schemaVersion)
+  ) {
     throw new Error(`Unsupported provider schemaVersion: ${schemaVersion}`);
   }
   if (Array.isArray(document.providers)) return document.providers;
