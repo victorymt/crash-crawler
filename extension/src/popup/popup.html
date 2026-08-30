@@ -8,8 +8,14 @@
 </head>
 <body>
   <header>
-    <h1>Provider Usage Hub</h1>
-    <div class="toolbar">
+    <div class="brand-lockup">
+      <span class="brand-mark" aria-hidden="true">P</span>
+      <div>
+        <div class="product-name">Provider Usage Hub</div>
+        <h1>Provider 总览</h1>
+      </div>
+    </div>
+    <div class="toolbar" aria-label="快捷操作">
       <button id="add-current-page" disabled>添加到 Provider</button>
       <button id="refresh-all" class="primary">刷新全部</button>
       <button id="retry-failed" hidden>重试失败</button>
@@ -18,12 +24,31 @@
       <button id="channels">渠道</button>
       <button id="options">设置</button>
     </div>
+    <div class="overview-strip" aria-label="Provider 状态摘要">
+      <div class="overview-item">
+        <span>已配置</span>
+        <strong id="overview-total">0</strong>
+      </div>
+      <div class="overview-item">
+        <span>运行正常</span>
+        <strong id="overview-healthy" class="positive">0</strong>
+      </div>
+      <div class="overview-item">
+        <span>需要关注</span>
+        <strong id="overview-attention" class="attention">0</strong>
+      </div>
+      <div class="overview-item overview-updated">
+        <span>最近同步</span>
+        <strong id="overview-updated">尚未同步</strong>
+      </div>
+    </div>
     <div id="message" class="message" aria-live="polite"></div>
     <progress id="refresh-progress" class="refresh-progress" max="1" value="0" hidden></progress>
   </header>
   <main>
     <div class="provider-search-bar">
       <label class="provider-search-field">
+        <span class="search-icon" aria-hidden="true"></span>
         <span class="visually-hidden">搜索 Provider</span>
         <input id="provider-search" type="search" placeholder="搜索 Provider" autocomplete="off" spellcheck="false">
       </label>

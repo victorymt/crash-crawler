@@ -22,7 +22,15 @@ function sendMessage(message) {
 }
 
 function statusLabel(status) {
-  return ({ ok: "ok", stale: "stale", error: "error", idle: "idle", unconfigured: "unconfigured", needs_login: "needs login", needs_visit: "needs visit" })[status] || status || "idle";
+  return ({
+    ok: "正常",
+    stale: "已过期",
+    error: "错误",
+    idle: "未同步",
+    unconfigured: "未配置",
+    needs_login: "需登录",
+    needs_visit: "需访问"
+  })[status] || status || "未同步";
 }
 
 function recommendationLabel(value) {
@@ -210,6 +218,7 @@ function balanceHtml(balance) {
 
 function providerCardHtml(config) {
   const snapshot = snapshots.find((item) => item.id === config.id) || {};
+  const avatar = String(config.name || "P").trim().slice(0, 1).toUpperCase() || "P";
   const balances = snapshot.balances || [];
   const balanceKeys = new Set(balances.map((item) => `${item.key}|${item.label}|${item.value}`));
   const usage = snapshot.usage?.length
@@ -218,10 +227,13 @@ function providerCardHtml(config) {
   const links = snapshot.links || config.links || [{ label: "打开官方页面", url: config.targetUrl }];
   return `<article class="provider-card">
       <div class="card-head">
-        <div>
-          <div class="provider-name">${escapeHtml(config.name)}</div>
-          <div class="provider-meta">${escapeHtml(snapshot.updatedAt || "未解析")}</div>
-          ${config.note ? `<div class="provider-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</div>` : ""}
+        <div class="provider-identity">
+          <span class="provider-avatar" aria-hidden="true">${escapeHtml(avatar)}</span>
+          <div class="provider-heading">
+            <div class="provider-name">${escapeHtml(config.name)}</div>
+            <div class="provider-meta">${escapeHtml(snapshot.updatedAt || "未解析")}</div>
+            ${config.note ? `<div class="provider-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</div>` : ""}
+          </div>
         </div>
         <span class="status ${escapeHtml(snapshot.status || "")}">${escapeHtml(statusLabel(snapshot.status))}</span>
       </div>
@@ -234,7 +246,7 @@ function providerCardHtml(config) {
       <div class="actions">
         ${links.map((link) => `<a class="button primary" href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join("")}
         <button data-refresh-provider="${escapeHtml(config.id)}">刷新</button>
-        <button data-copy="${escapeHtml(config.id)}">复制 URL</button>
+        <button data-copy="${escapeHtml(config.id)}" title="复制 Provider URL">复制 URL</button>
       </div>
     </article>`;
 }
@@ -259,6 +271,23 @@ function syncGroupCollapseState(groups) {
   knownGroupNames = currentNames;
 }
 
+function updateOverview() {
+  const total = configs.length;
+  const healthy = configs.filter((config) => snapshots.find((snapshot) => snapshot.id === config.id)?.status === "ok").length;
+  const attention = Math.max(0, total - healthy);
+  const timestamps = snapshots
+    .flatMap((snapshot) => [snapshot.updatedAt, snapshot.checkedAt])
+    .map((value) => Date.parse(value || ""))
+    .filter((value) => Number.isFinite(value));
+  const latest = timestamps.length ? new Date(Math.max(...timestamps)) : null;
+  document.getElementById("overview-total").textContent = String(total);
+  document.getElementById("overview-healthy").textContent = String(healthy);
+  document.getElementById("overview-attention").textContent = String(attention);
+  document.getElementById("overview-updated").textContent = latest
+    ? latest.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : "尚未同步";
+}
+
 function render() {
   const root = document.getElementById("provider-list");
   const visibleConfigs = filterProvidersBySearch(configs, providerSearchQuery);
@@ -279,6 +308,7 @@ function render() {
   document.getElementById("provider-search-meta").textContent = providerSearchQuery.trim()
     ? `${visibleConfigs.length} / ${configs.length} 个 Provider`
     : `${configs.length} 个 Provider`;
+  updateOverview();
   root.querySelectorAll("[data-toggle-provider-group]").forEach((button) => {
     button.addEventListener("click", () => {
       const groupName = button.dataset.toggleProviderGroup;
