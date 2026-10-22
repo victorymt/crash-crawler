@@ -1195,7 +1195,10 @@ function formatAutoRefreshMeta(settings) {
     "api-only": "仅使用 API / HTTP",
     "allow-hidden-tabs": "允许创建后台标签页"
   })[settings?.autoRefreshTabPolicy] || "仅复用已打开页面";
-  return `已启用：每 ${minutes} 分钟刷新已启用的 provider，${policy}，并更新工具栏角标。${last}。`;
+  const badge = settings?.showActionBadge === false
+    ? "工具栏角标已隐藏"
+    : "并更新工具栏角标";
+  return `已启用：每 ${minutes} 分钟刷新已启用的 provider，${policy}，${badge}。${last}。`;
 }
 
 function applySettingsToForm(settings) {
@@ -1205,6 +1208,8 @@ function applySettingsToForm(settings) {
   if (tabPolicy) tabPolicy.value = settings?.autoRefreshTabPolicy || "reuse-open-tabs";
   const collapseGroups = document.getElementById("collapse-provider-groups");
   if (collapseGroups) collapseGroups.checked = settings?.collapseProviderGroupsByDefault !== false;
+  const showBadge = document.getElementById("show-action-badge");
+  if (showBadge) showBadge.checked = settings?.showActionBadge !== false;
   const meta = document.getElementById("auto-refresh-meta");
   if (meta) meta.textContent = formatAutoRefreshMeta(settings);
 }
@@ -1219,7 +1224,8 @@ async function saveGlobal() {
       settings: {
         autoRefreshMinutes: Number(document.getElementById("auto-refresh-minutes").value || 0),
         autoRefreshTabPolicy: document.getElementById("auto-refresh-tab-policy").value,
-        collapseProviderGroupsByDefault: document.getElementById("collapse-provider-groups").checked
+        collapseProviderGroupsByDefault: document.getElementById("collapse-provider-groups").checked,
+        showActionBadge: document.getElementById("show-action-badge")?.checked !== false
       }
     });
     configs = configResponse.configs;

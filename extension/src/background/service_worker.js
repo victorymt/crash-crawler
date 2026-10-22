@@ -45,8 +45,16 @@ async function publicConfigs() {
   return (await getProviderConfigs()).filter((config) => config.enabled);
 }
 
-async function updateActionBadge(snapshots) {
+/** Paint the toolbar badge; a hidden badge clears the text but keeps the tooltip. */
+async function updateActionBadge(snapshots, { visible = true } = {}) {
   if (!globalThis.chrome?.action?.setBadgeText) return;
+  if (!visible) {
+    await chrome.action.setBadgeText({ text: "" });
+    if (chrome.action.setTitle) {
+      await chrome.action.setTitle({ title: "Provider Usage Hub" });
+    }
+    return;
+  }
   const badge = badgeFromSnapshots(snapshots);
   await chrome.action.setBadgeText({ text: badge.text });
   if (chrome.action.setBadgeBackgroundColor) {
@@ -58,10 +66,14 @@ async function updateActionBadge(snapshots) {
 }
 
 async function syncBadgeFromStorage() {
-  const [configs, snapshots] = await Promise.all([getProviderConfigs(), getSnapshots()]);
+  const [configs, snapshots, settings] = await Promise.all([
+    getProviderConfigs(),
+    getSnapshots(),
+    getExtensionSettings()
+  ]);
   const enabled = configs.filter((config) => config.enabled);
   const list = enabled.map((config) => snapshots[config.id] || blankSnapshot(config));
-  await updateActionBadge(list);
+  await updateActionBadge(list, { visible: settings.showActionBadge !== false });
 }
 
 async function listProviders() {

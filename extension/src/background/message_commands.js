@@ -60,6 +60,8 @@ export function createMessageCommandHandlers(deps) {
     "settings:save": async (message) => {
       const settings = await saveExtensionSettings(message.settings || {});
       const alarm = await syncAutoRefreshAlarm(settings);
+      // Apply badge visibility immediately; the toggle must not wait for a refresh.
+      await syncBadgeFromStorage();
       return { settings, alarm };
     },
     "config:get": async () => ({ configs: await getProviderConfigs() }),

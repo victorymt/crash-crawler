@@ -28,6 +28,7 @@ export const DEFAULT_EXTENSION_SETTINGS = {
   autoRefreshMinutes: 30,
   autoRefreshTabPolicy: TAB_POLICIES.REUSE_OPEN_TABS,
   collapseProviderGroupsByDefault: true,
+  showActionBadge: true,
   preferredChannelModel: "",
   lastAutoRefreshAt: null,
   lastAutoRefreshAttemptAt: null,
@@ -44,6 +45,7 @@ export function normalizeExtensionSettings(raw = {}) {
       ? raw.autoRefreshTabPolicy
       : DEFAULT_EXTENSION_SETTINGS.autoRefreshTabPolicy,
     collapseProviderGroupsByDefault: raw?.collapseProviderGroupsByDefault !== false,
+    showActionBadge: raw?.showActionBadge !== false,
     preferredChannelModel: raw?.preferredChannelModel
       ? String(raw.preferredChannelModel).slice(0, 160)
       : "",
