@@ -1,11 +1,13 @@
 import { groupProviderConfigs } from "../shared/provider_groups.js";
 import { snapshotNeedsRetry } from "../shared/snapshots.js";
 import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
+import { normalizeRecentVisits, recentProviderConfigs } from "../shared/recent_visits.js";
 
 let configs = [];
 let snapshots = [];
 let activeOperation = false;
 let providersLoaded = false;
+let providersLoadError = "";
 let currentPage = null;
 const collapsedGroups = new Set();
 let extensionSettings = {};
@@ -13,6 +15,8 @@ let groupCollapseInitialized = false;
 let groupCollapseDefault = null;
 let knownGroupNames = new Set();
 let providerSearchQuery = "";
+let providerView = "all";
+let recentVisits = {};
 
 function sendMessage(message) {
   return chrome.runtime.sendMessage(message).then((response) => {
@@ -237,6 +241,7 @@ function providerCardHtml(config) {
         </div>
         <span class="status ${escapeHtml(snapshot.status || "")}">${escapeHtml(statusLabel(snapshot.status))}</span>
       </div>
+      ${providerView === "recent" ? recentVisitHtml(config.id) : ""}
       <div class="recommendation ${escapeHtml(snapshot.recommendation || "watch")}">${escapeHtml(recommendationLabel(snapshot.recommendation))}</div>
       <div class="section-title">余额</div>
       ${balances.length ? `<div class="amount-grid">${balances.map(balanceHtml).join("")}</div>` : '<div class="empty">暂无余额数据。</div>'}
@@ -249,6 +254,15 @@ function providerCardHtml(config) {
         <button data-copy="${escapeHtml(config.id)}" title="复制 Provider URL">复制 URL</button>
       </div>
     </article>`;
+}
+
+function recentVisitHtml(providerId) {
+  const date = new Date(recentVisits[providerId]);
+  const label = date.toLocaleString("zh-CN", {
+    month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+    ...(date.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {})
+  });
+  return `<div class="provider-last-visit">最近访问 <time datetime="${date.toISOString()}" title="${escapeHtml(date.toLocaleString("zh-CN"))}">${escapeHtml(label)}</time></div>`;
 }
 
 function syncGroupCollapseState(groups) {
@@ -290,11 +304,16 @@ function updateOverview() {
 
 function render() {
   const root = document.getElementById("provider-list");
-  const visibleConfigs = filterProvidersBySearch(configs, providerSearchQuery);
+  const viewConfigs = providerView === "recent" ? recentProviderConfigs(configs, recentVisits) : configs;
+  const visibleConfigs = filterProvidersBySearch(viewConfigs, providerSearchQuery);
   const groups = groupProviderConfigs(visibleConfigs);
   const searching = providerSearchTerms(providerSearchQuery).length > 0;
-  if (!searching) syncGroupCollapseState(groups);
-  root.innerHTML = groups.length ? groups.map((group) => {
+  if (!searching && providerView === "all") syncGroupCollapseState(groups);
+  root.setAttribute("aria-busy", String(!providersLoaded && !providersLoadError));
+  root.innerHTML = !providersLoaded ? `<div class="empty">${providersLoadError ? "Provider 加载失败" : "正在加载..."}</div>`
+    : !visibleConfigs.length ? `<div class="empty">${searching ? "未找到匹配的 Provider" : providerView === "recent" ? "暂无访问记录" : "没有 Provider 配置"}</div>`
+    : providerView === "recent" ? `<div class="provider-grid">${visibleConfigs.map(providerCardHtml).join("")}</div>`
+    : groups.map((group) => {
     const collapsed = !searching && collapsedGroups.has(group.name);
     return `<section class="provider-group ${collapsed ? "collapsed" : ""}" data-provider-group="${escapeHtml(group.name)}">
       <button class="provider-group-toggle" type="button" data-toggle-provider-group="${escapeHtml(group.name)}" aria-expanded="${!collapsed}" ${searching ? "disabled" : ""}>
@@ -304,10 +323,10 @@ function render() {
       </button>
       <div class="provider-grid">${group.providers.map(providerCardHtml).join("")}</div>
     </section>`;
-  }).join("") : `<div class="empty">${configs.length ? "未找到匹配的 Provider" : "没有 Provider 配置"}</div>`;
+  }).join("");
   document.getElementById("provider-search-meta").textContent = providerSearchQuery.trim()
-    ? `${visibleConfigs.length} / ${configs.length} 个 Provider`
-    : `${configs.length} 个 Provider`;
+    ? `${visibleConfigs.length} / ${viewConfigs.length} 个 Provider`
+    : `${viewConfigs.length} 个 Provider`;
   updateOverview();
   root.querySelectorAll("[data-toggle-provider-group]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -358,7 +377,9 @@ async function loadStatus() {
   configs = data.configs;
   snapshots = data.providers;
   extensionSettings = data.settings || {};
+  recentVisits = normalizeRecentVisits(data.recentVisits);
   providersLoaded = true;
+  providersLoadError = "";
   render();
   setRetryVisible(hasFailedSnapshots());
   const hint = autoRefreshHint(data.settings);
@@ -398,7 +419,16 @@ async function addCurrentPage() {
 
 if (chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !changes.providerSnapshots || activeOperation || !configs.length) return;
+    if (area !== "local") return;
+    if (changes.providerRecentVisits) {
+      recentVisits = normalizeRecentVisits(changes.providerRecentVisits.newValue);
+      if (providerView === "recent") render();
+    }
+    if (changes.providerConfigs) {
+      loadStatus().catch((error) => setMessage(error.message, true));
+      return;
+    }
+    if (!changes.providerSnapshots || activeOperation || !configs.length) return;
     const next = changes.providerSnapshots.newValue || {};
     let changed = false;
     const merged = configs.map((config) => {
@@ -526,6 +556,33 @@ async function cancelRefresh() {
 document.getElementById("refresh-all").addEventListener("click", refreshAll);
 document.getElementById("retry-failed").addEventListener("click", retryFailed);
 document.getElementById("cancel-refresh").addEventListener("click", cancelRefresh);
+const viewTabs = [...document.querySelectorAll("[data-provider-view]")];
+function selectProviderView(tab) {
+  providerView = tab.dataset.providerView;
+  viewTabs.forEach((item) => {
+    const selected = item === tab;
+    item.setAttribute("aria-selected", String(selected));
+    item.tabIndex = selected ? 0 : -1;
+  });
+  document.getElementById("provider-list").setAttribute("aria-labelledby", tab.id);
+  render();
+  document.getElementById("provider-list").scrollTop = 0;
+}
+viewTabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => selectProviderView(tab));
+  tab.addEventListener("keydown", (event) => {
+    const nextIndex = ({
+      ArrowRight: (index + 1) % viewTabs.length,
+      ArrowLeft: (index + viewTabs.length - 1) % viewTabs.length,
+      Home: 0,
+      End: viewTabs.length - 1
+    })[event.key];
+    if (nextIndex == null) return;
+    event.preventDefault();
+    viewTabs[nextIndex].focus();
+    selectProviderView(viewTabs[nextIndex]);
+  });
+});
 document.getElementById("provider-search").addEventListener("input", (event) => {
   providerSearchQuery = event.target.value;
   render();
@@ -540,6 +597,17 @@ document.getElementById("channels").addEventListener("click", () => {
 });
 document.getElementById("options").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
+// Browser action popups need a fixed intrinsic width; full-tab previews can shrink.
+chrome.tabs.getCurrent?.().then((tab) => {
+  document.body.classList.toggle("tab-view", Boolean(tab));
+}).catch(() => undefined);
+
 Promise.all([loadStatus(), loadCurrentPage()])
   .then(() => restoreRefreshStatus())
-  .catch((error) => setMessage(error.message, true));
+  .catch((error) => {
+    setMessage(error.message, true);
+    if (!providersLoaded) {
+      providersLoadError = error.message || "Provider 加载失败";
+      render();
+    }
+  });

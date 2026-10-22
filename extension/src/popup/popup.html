@@ -46,6 +46,10 @@
     <progress id="refresh-progress" class="refresh-progress" max="1" value="0" hidden></progress>
   </header>
   <main>
+    <div class="provider-tabs" role="tablist" aria-label="Provider 视图">
+      <button id="providers-all-tab" type="button" role="tab" aria-selected="true" aria-controls="provider-list" data-provider-view="all">全部</button>
+      <button id="providers-recent-tab" type="button" role="tab" aria-selected="false" aria-controls="provider-list" tabindex="-1" data-provider-view="recent">最近访问</button>
+    </div>
     <div class="provider-search-bar">
       <label class="provider-search-field">
         <span class="search-icon" aria-hidden="true"></span>
@@ -54,7 +58,7 @@
       </label>
       <small id="provider-search-meta" class="provider-search-meta" aria-live="polite"></small>
     </div>
-    <section id="provider-list" class="provider-list"></section>
+    <section id="provider-list" class="provider-list" role="tabpanel" aria-labelledby="providers-all-tab" tabindex="0" aria-busy="true"><div class="empty">正在加载...</div></section>
   </main>
   <script type="module" src="./popup.js"></script>
 </body>

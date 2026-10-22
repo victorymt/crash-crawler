@@ -5,11 +5,13 @@ import {
   normalizeProviderConfigs
 } from "./config.js";
 import { TAB_POLICIES, TAB_POLICY_VALUES } from "../providers/runtime.js";
+import { configsForVisit, normalizeRecentVisits } from "./recent_visits.js";
 
 const CONFIG_KEY = "providerConfigs";
 const SNAPSHOT_KEY = "providerSnapshots";
 const SECRETS_KEY = "secrets";
 const SETTINGS_KEY = "extensionSettings";
+const RECENT_VISITS_KEY = "providerRecentVisits";
 
 let storageMutationChain = Promise.resolve();
 
@@ -188,7 +190,10 @@ export async function getProviderConfigs() {
 export async function saveProviderConfigs(configs) {
   return withStorageMutationLock(async () => {
     const normalized = normalizeStoredConfigs(configs);
-    await storageSet({ [CONFIG_KEY]: normalized });
+    await storageSet({
+      [CONFIG_KEY]: normalized,
+      [RECENT_VISITS_KEY]: retainProviderVisits(await getRecentVisits(), normalized)
+    });
     return normalized;
   });
 }
@@ -229,7 +234,10 @@ export async function importProviderConfigs(providers, options = {}) {
   return withStorageMutationLock(async () => {
     const configs = await getProviderConfigs();
     const plan = planProviderImport(configs, importedEntries, mode);
-    await storageSet({ [CONFIG_KEY]: plan.configs });
+    await storageSet({
+      [CONFIG_KEY]: plan.configs,
+      [RECENT_VISITS_KEY]: retainProviderVisits(await getRecentVisits(), plan.configs)
+    });
     const result = importedEntries.map(({ config }) => plan.configs.find((item) => item.id === config.id));
     result.summary = plan.summary;
     return result;
@@ -253,7 +261,11 @@ export async function deleteProviderConfig(providerId) {
     const nextSnapshots = { ...snapshots };
     delete nextSnapshots[id];
     const normalized = normalizeStoredConfigs(configs.filter((config) => config.id !== id));
-    await storageSet({ [CONFIG_KEY]: normalized, [SNAPSHOT_KEY]: nextSnapshots });
+    await storageSet({
+      [CONFIG_KEY]: normalized,
+      [SNAPSHOT_KEY]: nextSnapshots,
+      [RECENT_VISITS_KEY]: retainProviderVisits(await getRecentVisits(), normalized)
+    });
     return normalized;
   });
 }
@@ -268,6 +280,34 @@ export async function exportProviderConfig(providerId) {
 export async function getSnapshots() {
   const data = await storageGet(SNAPSHOT_KEY);
   return data[SNAPSHOT_KEY] && typeof data[SNAPSHOT_KEY] === "object" ? data[SNAPSHOT_KEY] : {};
+}
+
+function retainProviderVisits(visits, configs) {
+  const ids = new Set(configs.map((config) => config.id));
+  return Object.fromEntries(Object.entries(visits).filter(([id]) => ids.has(id)));
+}
+
+export async function getRecentVisits() {
+  const data = await storageGet(RECENT_VISITS_KEY);
+  return normalizeRecentVisits(data[RECENT_VISITS_KEY]);
+}
+
+export async function recordProviderVisit(pageUrl, visitedAt = Date.now()) {
+  if (!Number.isSafeInteger(visitedAt) || visitedAt <= 0 || visitedAt > 8.64e15) return;
+  return withStorageMutationLock(async () => {
+    const configs = await getProviderConfigs();
+    const matched = configsForVisit(configs, pageUrl);
+    if (!matched.length) return;
+    const visits = retainProviderVisits(await getRecentVisits(), configs);
+    let changed = false;
+    for (const config of matched) {
+      if (!Object.hasOwn(visits, config.id) || visitedAt > visits[config.id]) {
+        Object.defineProperty(visits, config.id, { value: visitedAt, enumerable: true, configurable: true, writable: true });
+        changed = true;
+      }
+    }
+    if (changed) await storageSet({ [RECENT_VISITS_KEY]: visits });
+  });
 }
 
 function snapshotTime(snapshot) {

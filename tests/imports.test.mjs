@@ -212,7 +212,7 @@ test("provider grouping is exposed in settings and the popup", async () => {
   assert.match(optionsScript, /config:save/);
   assert.match(optionsScript, /filterProvidersBySearch/);
   assert.match(popupScript, /filterProvidersBySearch/);
-  assert.match(popupScript, /if \(!searching\) syncGroupCollapseState\(groups\)/);
+  assert.match(popupScript, /if \(!searching && providerView === "all"\) syncGroupCollapseState\(groups\)/);
   assert.match(popupScript, /const collapsed = !searching && collapsedGroups\.has\(group\.name\)/);
   assert.match(popupScript, /classList\.toggle\("collapsed", collapsed\)/);
   assert.doesNotMatch(popupScript, /else collapsedGroups\.add\(groupName\);\s*render\(\)/);

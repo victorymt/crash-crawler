@@ -6,6 +6,7 @@ import {
   deleteProviderConfig,
   getExtensionSettings,
   getProviderConfigs,
+  getRecentVisits,
   getSnapshots,
   importProviderConfig,
   importProviderConfigs,
@@ -30,6 +31,7 @@ import { getRefreshRun } from "./refresh_job_store.js";
 import { recoverRefreshRun, runRefreshBatch } from "./refresh_runner.js";
 import { configsForObservedUrl, syncVisitObserver } from "./visit_observer.js";
 import { createMessageCommandHandlers } from "./message_commands.js";
+import { registerRecentVisitListeners } from "./recent_visits.js";
 
 export const AUTO_REFRESH_ALARM = "providers:autoRefresh";
 
@@ -80,8 +82,9 @@ async function listProviders() {
   const configs = await publicConfigs();
   const snapshots = await getSnapshots();
   const settings = await getExtensionSettings();
+  const recentVisits = await getRecentVisits();
   const providers = configs.map((config) => snapshots[config.id] || blankSnapshot(config));
-  return { providers, configs, settings };
+  return { providers, configs, settings, recentVisits };
 }
 
 async function collectOne(config, previousSnapshot, context = {}) {
@@ -508,6 +511,8 @@ async function bootstrap() {
   await syncBadgeFromStorage();
   await syncAutoRefreshAlarm();
 }
+
+registerRecentVisitListeners();
 
 chrome.runtime.onInstalled.addListener(async () => {
   const data = await chrome.storage.local.get("providerConfigs");
