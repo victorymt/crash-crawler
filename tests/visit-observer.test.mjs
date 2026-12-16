@@ -43,3 +43,64 @@ test("visit observer registers only enabled opted-in origins", async () => {
     globalThis.chrome = originalChrome;
   }
 });
+
+test("content observer reports the final change after a login redirect without polling an idle page", async t => {
+  const { runInNewContext } = await import("node:vm");
+  const source = await readFile(new URL("../extension/src/content/provider_observer.js", import.meta.url), "utf8");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const messages = [];
+  const events = {};
+  const addEventListener = (key, handler) => { events[key] = handler; };
+  const location = { href: "https://relay.test/login" };
+  const document = { documentElement: {}, addEventListener };
+  runInNewContext(source, {
+    Date, setTimeout, clearTimeout, document, location, addEventListener,
+    MutationObserver: class { constructor(handler) { events.mutate = handler; } observe() {} },
+    chrome: { runtime: { sendMessage(message) { messages.push(message.url); } } }
+  });
+  const tick = ms => t.mock.timers.tick(ms);
+  tick(1000);
+  assert.deepEqual(messages, [location.href]);
+  tick(5000);
+  location.href = "https://relay.test/dashboard";
+  events.popstate();
+  for (let i = 0; i < 20; i++) { events.mutate(); tick(500); }
+  assert.deepEqual(messages, ["https://relay.test/login", location.href]);
+  tick(1000);
+  tick(30_000);
+  assert.equal(messages.length, 2);
+  document.hidden = true;
+  events.mutate();
+  tick(30_000);
+  assert.equal(messages.length, 2);
+  document.hidden = false;
+  events.visibilitychange();
+  tick(1000);
+  assert.equal(messages.length, 3);
+});
+
+test("worker merges visits across documents while a check is running and during cooldown", async t => {
+  const { createVisitScheduler } = await import("../extension/src/background/visit_observer.js");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const calls = [];
+  let finish;
+  const first = new Promise(resolve => { finish = resolve; });
+  const schedule = createVisitScheduler(async (id, origin) => {
+    calls.push([id, origin]);
+    if (calls.length === 1) await first;
+    return calls.length;
+  });
+  const start = schedule("a", "https://relay.test/login");
+  await Promise.resolve();
+  const next = schedule("a", "https://relay.test/dashboard");
+  assert.equal(next, schedule("a", "https://relay.test/account"));
+  finish();
+  await start;
+  t.mock.timers.tick(5000);
+  assert.equal(next, schedule("a", "https://relay.test/account"));
+  assert.equal(await schedule("b", "https://second.test/"), 2);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(10_000);
+  assert.equal(await next, 3);
+  assert.deepEqual(calls.at(-1), ["a", "https://relay.test"]);
+});

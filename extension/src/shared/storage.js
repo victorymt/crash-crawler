@@ -5,8 +5,10 @@ import {
   normalizeProviderConfigs
 } from "./config.js";
 import { TAB_POLICIES, TAB_POLICY_VALUES } from "../providers/runtime.js";
-import { configsForVisit, normalizeRecentVisits } from "./recent_visits.js";
+import { configsForVisit, normalizeRecentVisits, visitOrigin } from "./recent_visits.js";
+import { changeNavigation, monitoredProviders, navigationState } from "./navigation.js";
 
+const NAVIGATION_KEY = "siteNavigation";
 const CONFIG_KEY = "providerConfigs";
 const SNAPSHOT_KEY = "providerSnapshots";
 const SECRETS_KEY = "secrets";
@@ -187,19 +189,52 @@ export async function getProviderConfigs() {
   return normalizeStoredConfigs(data[CONFIG_KEY]);
 }
 
+export async function getNavigation(configs) {
+  return navigationState((await storageGet(NAVIGATION_KEY))[NAVIGATION_KEY], configs);
+}
+
+export async function navigationOnly() {
+  return (await storageGet(NAVIGATION_KEY))[NAVIGATION_KEY]?.navigationOnly === true;
+}
+
+export async function getMonitoredConfigs(trigger) {
+  const configs = await getProviderConfigs();
+  return monitoredProviders(configs, await getNavigation(configs), trigger);
+}
+
+async function navigationFields(configs) {
+  const navigation = await getNavigation(configs);
+  const visits = retainProviderVisits(await getRecentVisits(), [...configs, ...navigation.bookmarks]);
+  return { [NAVIGATION_KEY]: navigation, [RECENT_VISITS_KEY]: visits };
+}
+
+export async function updateNavigation(change) {
+  return withStorageMutationLock(async () => {
+    const configs = await getProviderConfigs();
+    const fields = await navigationFields(configs);
+    const state = fields[NAVIGATION_KEY];
+    const id = changeNavigation(state, configs, change);
+    const visits = fields[RECENT_VISITS_KEY];
+    if (change.action === "remove" || change.action === "forget") delete visits[id];
+    if (change.action === "save" && !change.id && change.visited) visits[id] = Date.now();
+    await storageSet(fields);
+    return id;
+  });
+}
+
 export async function saveProviderConfigs(configs) {
   return withStorageMutationLock(async () => {
     const normalized = normalizeStoredConfigs(configs);
     await storageSet({
       [CONFIG_KEY]: normalized,
-      [RECENT_VISITS_KEY]: retainProviderVisits(await getRecentVisits(), normalized)
+      ...await navigationFields(normalized)
     });
     return normalized;
   });
 }
 
 /** Upsert one provider: builtins merge editable fields; custom replaces fully. */
-export async function saveProviderConfig(provider) {
+export async function saveProviderConfig(provider, { adoptBookmark = false } = {}) {
   return withStorageMutationLock(async () => {
     const configs = await getProviderConfigs();
     if (isBuiltinProviderId(provider?.id)) {
@@ -218,7 +253,24 @@ export async function saveProviderConfig(provider) {
     if (index >= 0) next[index] = normalizedProvider;
     else next.push(normalizedProvider);
     const normalized = normalizeStoredConfigs(next);
-    await storageSet({ [CONFIG_KEY]: normalized });
+    const fields = { [CONFIG_KEY]: normalized };
+    if (adoptBookmark) {
+      // Explicitly upgrading a saved site should keep its position and last visit.
+      const navigation = await getNavigation(normalized);
+      const id = normalizedProvider.id;
+      const link = navigation.bookmarks.find(item => visitOrigin(item.targetUrl) === visitOrigin(normalizedProvider.targetUrl));
+      if (link) {
+        navigation.bookmarks = navigation.bookmarks.filter(item => item.id !== link.id);
+        navigation.pinned = navigation.pinned.map(key => key === link.id ? id : key);
+        navigation.aliases[id] = link.name;
+        const visits = await getRecentVisits();
+        if (visits[link.id]) visits[id] = Math.max(visits[id] || 0, visits[link.id]);
+        delete visits[link.id];
+        fields[NAVIGATION_KEY] = navigation;
+        fields[RECENT_VISITS_KEY] = visits;
+      }
+    }
+    await storageSet(fields);
     return normalized.find((item) => item.id === normalizedProvider.id);
   });
 }
@@ -236,7 +288,7 @@ export async function importProviderConfigs(providers, options = {}) {
     const plan = planProviderImport(configs, importedEntries, mode);
     await storageSet({
       [CONFIG_KEY]: plan.configs,
-      [RECENT_VISITS_KEY]: retainProviderVisits(await getRecentVisits(), plan.configs)
+      ...await navigationFields(plan.configs)
     });
     const result = importedEntries.map(({ config }) => plan.configs.find((item) => item.id === config.id));
     result.summary = plan.summary;
@@ -264,7 +316,7 @@ export async function deleteProviderConfig(providerId) {
     await storageSet({
       [CONFIG_KEY]: normalized,
       [SNAPSHOT_KEY]: nextSnapshots,
-      [RECENT_VISITS_KEY]: retainProviderVisits(await getRecentVisits(), normalized)
+      ...await navigationFields(normalized)
     });
     return normalized;
   });
@@ -296,9 +348,11 @@ export async function recordProviderVisit(pageUrl, visitedAt = Date.now()) {
   if (!Number.isSafeInteger(visitedAt) || visitedAt <= 0 || visitedAt > 8.64e15) return;
   return withStorageMutationLock(async () => {
     const configs = await getProviderConfigs();
-    const matched = configsForVisit(configs, pageUrl);
+    const { bookmarks } = await getNavigation(configs);
+    const sites = [...configs, ...bookmarks];
+    const matched = configsForVisit(sites, pageUrl);
     if (!matched.length) return;
-    const visits = retainProviderVisits(await getRecentVisits(), configs);
+    const visits = retainProviderVisits(await getRecentVisits(), sites);
     let changed = false;
     for (const config of matched) {
       if (!Object.hasOwn(visits, config.id) || visitedAt > visits[config.id]) {
@@ -358,7 +412,9 @@ export async function saveCurrentProviderSnapshots(snapshotList) {
   if (!Array.isArray(snapshotList) || !snapshotList.length) return [];
   return withStorageMutationLock(async () => {
     const [configs, snapshots] = await Promise.all([getProviderConfigs(), getSnapshots()]);
-    const currentIds = new Set(configs.map((config) => config.id));
+    const { paused, navigationOnly } = await getNavigation(configs);
+    if (navigationOnly) return [];
+    const currentIds = new Set(configs.filter(config => !paused.includes(config.id)).map(config => config.id));
     const saved = [];
     for (const snapshot of snapshotList) {
       if (!snapshot?.id || !currentIds.has(snapshot.id)) continue;

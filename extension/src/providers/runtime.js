@@ -1,6 +1,8 @@
 export const COLLECTION_ERROR_CODES = Object.freeze({
   NOT_LOGGED_IN: "NOT_LOGGED_IN",
   PERMISSION_REQUIRED: "PERMISSION_REQUIRED",
+  ACCESS_DENIED: "ACCESS_DENIED",
+  NETWORK_ERROR: "NETWORK_ERROR",
   TIMEOUT: "TIMEOUT",
   API_REJECTED: "API_REJECTED",
   SCHEMA_MISMATCH: "SCHEMA_MISMATCH",
@@ -44,15 +46,21 @@ export function classifyCollectionError(error) {
   }
   const constructorName = error?.constructor?.name || "";
   const message = String(error?.message || error || "");
-  if (constructorName === "NotLoggedInError" || /not logged in|sign in|登录/i.test(message)) {
-    return COLLECTION_ERROR_CODES.NOT_LOGGED_IN;
-  }
+  if (constructorName === "NotLoggedInError") return COLLECTION_ERROR_CODES.NOT_LOGGED_IN;
+  if (constructorName === "ParserNeedsFixtureError") return COLLECTION_ERROR_CODES.SCHEMA_MISMATCH;
+  if (error?.status === 403 || /http\s+403\b|forbidden|access denied|访问受限|拒绝访问/i.test(message)) return COLLECTION_ERROR_CODES.ACCESS_DENIED;
   if (/grant access|permission|权限/i.test(message)) return COLLECTION_ERROR_CODES.PERMISSION_REQUIRED;
-  if (/timed out|timeout|aborterror/i.test(message)) return COLLECTION_ERROR_CODES.TIMEOUT;
+  if (error?.name === "AbortError" || /timed out|timeout|aborterror|超时/i.test(message)) return COLLECTION_ERROR_CODES.TIMEOUT;
+  if (/failed to fetch|fetch failed|network\s*error|network request failed|网络错误|网络异常|网络连接失败/i.test(message)) {
+    return COLLECTION_ERROR_CODES.NETWORK_ERROR;
+  }
   if (/tab was closed|browser tab was closed|frame with id .* was removed|frame was detached|execution context was destroyed/i.test(message)) {
     return COLLECTION_ERROR_CODES.TAB_CLOSED;
   }
-  if (constructorName === "ParserNeedsFixtureError" || /no .*fields? were recognized|rules matched|schema|shape/i.test(message)) {
+  if (error?.status === 401 || /http\s+401\b|\bnot logged in\b|\bplease (?:sign|log) in\b|^(?:sign|log) in$|未登录|请(?:先|重新)?登录|(?:登录状态|登录|会话)已?(?:失效|过期)/i.test(message)) {
+    return COLLECTION_ERROR_CODES.NOT_LOGGED_IN;
+  }
+  if (/no .*fields? were recognized|rules matched|schema|shape/i.test(message)) {
     return COLLECTION_ERROR_CODES.SCHEMA_MISMATCH;
   }
   if (/http\s+(?:4|5)\d\d|rejected the request|api returned/i.test(message)) {
@@ -96,6 +104,12 @@ export function createCollectionContext(input = {}) {
         const value = context.runWithResource
           ? await context.runWithResource(resource, work)
           : await work();
+        // Options previews need the selector diagnostics even on an empty
+        // result. A normal refresh must not overwrite a good snapshot with it.
+        if (context.trigger !== "test" && value?.status === "ok" && value.error
+          && !value.metrics?.length && !value.balances?.length && !value.usage?.length) {
+          throw new CollectionError(COLLECTION_ERROR_CODES.SCHEMA_MISMATCH, value.error);
+        }
         const attempt = {
           strategy,
           resource,
@@ -164,5 +178,16 @@ export function decorateCollectionError(error, context) {
   const decorated = error instanceof Error ? error : new Error(String(error));
   decorated.code = classifyCollectionError(decorated);
   decorated.collection = collectionDiagnostics(context);
+  // A page with no recognizable fields tells us less than a failed API request.
+  if (["UNKNOWN", "SCHEMA_MISMATCH"].includes(decorated.code)) {
+    const failure = decorated.collection.attempts.findLast(attempt =>
+      attempt.status === "failed" && attempt.resource === "network" &&
+      ["ACCESS_DENIED", "PERMISSION_REQUIRED", "NETWORK_ERROR", "TIMEOUT", "NOT_LOGGED_IN"].includes(attempt.errorCode));
+    if (failure) {
+      const primary = new CollectionError(failure.errorCode, failure.message, decorated);
+      primary.collection = decorated.collection;
+      return primary;
+    }
+  }
   return decorated;
 }

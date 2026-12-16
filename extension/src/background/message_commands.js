@@ -2,6 +2,9 @@
 export function createMessageCommandHandlers(deps) {
   const {
     listProviders,
+    getMonitoredConfigs,
+    openSite,
+    updateNavigation,
     refreshProvider,
     refreshAllProvidersExclusive,
     refreshFailedProvidersExclusive,
@@ -32,6 +35,19 @@ export function createMessageCommandHandlers(deps) {
     deleteSecret
   } = deps;
   return {
+    "navigation:open": message => openSite(message.id, message.background === true),
+    "navigation:change": async message => {
+      const id = await updateNavigation(message.change);
+      if (message.change.action === "mode") {
+        if (message.change.enabled) cancelRefreshBatch();
+        await syncAutoRefreshAlarm();
+      }
+      if (message.change.action === "mode" || (message.change.action === "save" && message.change.id)) {
+        await syncVisitObserver();
+        await syncBadgeFromStorage();
+      }
+      return { id };
+    },
     "providers:list": () => listProviders(),
     "providers:refresh": async (message) => ({ provider: await refreshProvider(message.providerId) }),
     "providers:refreshAll": async () => {
@@ -66,23 +82,23 @@ export function createMessageCommandHandlers(deps) {
     },
     "config:get": async () => ({ configs: await getProviderConfigs() }),
     "localSync:getAuthSessions": async () => ({
-      sessions: await collectLocalSyncAuthSessions(await getProviderConfigs())
+      sessions: await collectLocalSyncAuthSessions(await getMonitoredConfigs())
     }),
     "config:save": async (message) => {
       const configs = await mutateConfigs(() => saveProviderConfigs(message.configs || []));
-      await syncVisitObserver(configs);
+      await syncVisitObserver();
       await syncBadgeFromStorage();
       return { configs };
     },
     "config:saveProvider": async (message) => {
       const provider = await mutateConfigs(() => saveProviderConfig(message.provider));
-      await syncVisitObserver(await getProviderConfigs());
+      await syncVisitObserver();
       await syncBadgeFromStorage();
       return { provider };
     },
     "config:importProvider": async (message) => {
       const provider = await mutateConfigs(() => importProviderConfig(message.provider));
-      await syncVisitObserver(await getProviderConfigs());
+      await syncVisitObserver();
       await syncBadgeFromStorage();
       return { provider };
     },
@@ -91,14 +107,14 @@ export function createMessageCommandHandlers(deps) {
         mode: message.mode,
         allowBuiltins: message.allowBuiltins === true
       }));
-      await syncVisitObserver(await getProviderConfigs());
+      await syncVisitObserver();
       await syncBadgeFromStorage();
       return { providers, summary: providers.summary };
     },
     "config:deleteProvider": async (message) => {
       const configs = await mutateConfigs(() => deleteProviderConfig(message.providerId));
       await clearProviderSessionHints(message.providerId);
-      await syncVisitObserver(configs);
+      await syncVisitObserver();
       await syncBadgeFromStorage();
       return { configs };
     },

@@ -307,3 +307,24 @@ test("parseSiliconflowMetricTokens", () => {
   assert.equal(metrics[0].label, "有效期");
   assert.equal(metrics[0].value, "2026-08-21");
 });
+
+test("login pages match actual routes and prompts, not dashboard history or embedded code", async () => {
+  const { isLoginHtml, SUB2API_LOGIN_HINTS, NEWAPI_LOGIN_HINTS, EZAICLUB_LOGIN_HINTS, SILICONFLOW_LOGIN_HINTS } =
+    await import("../extension/src/shared/parsers.js");
+  const url = "https://relay.test/dashboard?next=/login";
+  const html = `<script>const route = '/login';</script><style>.login{}</style>
+    <div>余额：18 元</div><span>上次登录时间：昨天</span><button>退出登录</button>
+    <p>用户登录记录</p><p>Last Login</p><a href="/login">帮助</a>`;
+  for (const hints of [SUB2API_LOGIN_HINTS, NEWAPI_LOGIN_HINTS, EZAICLUB_LOGIN_HINTS]) {
+    assert.equal(isLoginHtml(url, html, hints), false);
+    assert.equal(isLoginHtml("https://relay.test/login-history", html, hints), false);
+  }
+  for (const path of ["/login?next=/dashboard", "/#/login?next=/dashboard", "/zh/login/", "/user/login"]) {
+    assert.equal(isLoginHtml(`https://relay.test${path}`, "", NEWAPI_LOGIN_HINTS), true);
+  }
+  assert.equal(isLoginHtml(url, "<title>Login - EZAIClub</title>", EZAICLUB_LOGIN_HINTS), true);
+  assert.equal(isLoginHtml(url, "<button>请先登录</button>", SUB2API_LOGIN_HINTS), true);
+  assert.equal(isLoginHtml(url, "<h1>用户登录</h1>", NEWAPI_LOGIN_HINTS), true);
+  assert.equal(isLoginHtml("https://account.siliconflow.cn/login", "", SILICONFLOW_LOGIN_HINTS), true);
+  assert.equal(isLoginHtml(url, "Welcome, authenticate now", ["authenticate now"]), true);
+});

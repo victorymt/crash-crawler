@@ -2,6 +2,29 @@ import { originsForConfig } from "../shared/config.js";
 
 export const VISIT_CONTENT_SCRIPT_ID = "provider-usage-visit-observer";
 
+// A login redirect can replace the content script during the cooldown. Keep
+// one trailing check per provider across documents, even during a slow check.
+export function createVisitScheduler(refresh, intervalMs = 15_000) {
+  const states = new Map();
+  return (id, pageUrl) => {
+    if (!states.has(id)) states.set(id, { nextAt: 0 });
+    const state = states.get(id);
+    state.url = new URL(pageUrl).origin;
+    if (state.pending) return state.pending;
+    state.pending = (async () => {
+      await state.running;
+      const delay = state.nextAt - Date.now();
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      state.pending = null;
+      state.nextAt = Date.now() + intervalMs;
+      const result = refresh(id, state.url);
+      state.running = result.then(() => undefined, () => undefined);
+      return result;
+    })();
+    return state.pending;
+  };
+}
+
 function sameOrigin(left, right) {
   try {
     return new URL(left).origin === new URL(right).origin;

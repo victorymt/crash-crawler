@@ -9,57 +9,91 @@
 <body>
   <header>
     <div class="brand-lockup">
-      <span class="brand-mark" aria-hidden="true">P</span>
+      <svg class="brand-mark" aria-hidden="true" viewBox="0 0 32 32" fill="none">
+        <path d="M9 9h14v15l-7-4-7 4z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M13 13h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
       <div>
         <div class="product-name">Provider Usage Hub</div>
-        <h1>Provider 总览</h1>
+        <h1>站点导航</h1>
       </div>
     </div>
     <div class="toolbar" aria-label="快捷操作">
-      <button id="add-current-page" disabled>添加到 Provider</button>
-      <button id="refresh-all" class="primary">刷新全部</button>
-      <button id="retry-failed" hidden>重试失败</button>
-      <button id="cancel-refresh" class="danger" hidden>取消刷新</button>
-      <button id="open-all">打开全部</button>
+      <label class="mode-toggle" title="暂停所有余额与渠道监控，保留现有配置"><input type="checkbox" id="navigation-only" disabled>仅导航</label>
+      <button id="add-bookmark" class="primary" disabled>＋ 收藏站点</button>
       <button id="channels">渠道</button>
       <button id="options">设置</button>
     </div>
-    <div class="overview-strip" aria-label="Provider 状态摘要">
-      <div class="overview-item">
-        <span>已配置</span>
-        <strong id="overview-total">0</strong>
+    <div id="worker-notice" role="status" class="message" hidden>插件后台仍是旧版。请在扩展管理页重新加载插件，以启用收藏和仅导航。</div>
+    <div id="nav-message" role="status" class="message"></div>
+    <div id="monitor-panel" hidden>
+      <div class="toolbar">
+        <button id="add-current-page" disabled>添加到 Provider</button>
+        <button id="refresh-all" class="primary">刷新全部</button>
+        <button id="retry-failed" hidden>重试失败</button>
+        <button id="cancel-refresh" class="danger" hidden>取消刷新</button>
+        <button id="open-all">打开全部</button>
       </div>
-      <div class="overview-item">
-        <span>运行正常</span>
-        <strong id="overview-healthy" class="positive">0</strong>
+      <div class="overview-strip" role="group" aria-label="按检查状态筛选">
+        <button data-health="all" aria-pressed="true">全部 <strong>0</strong></button>
+        <button data-health="ok">正常 <strong>0</strong></button>
+        <button data-health="login">需要登录 <strong>0</strong></button>
+        <button data-health="visit">待访问 <strong>0</strong></button>
+        <button data-health="error">其他异常 <strong>0</strong></button>
+        <button data-health="idle">未检查 <strong>0</strong></button>
       </div>
-      <div class="overview-item">
-        <span>需要关注</span>
-        <strong id="overview-attention" class="attention">0</strong>
+      <div class="overview-times">
+        <span>最近成功 <time id="overview-updated"></time></span>
+        <span>最近检查 <time id="overview-checked"></time></span>
       </div>
-      <div class="overview-item overview-updated">
-        <span>最近同步</span>
-        <strong id="overview-updated">尚未同步</strong>
-      </div>
+      <div id="message" class="message" aria-live="polite"></div>
+      <progress id="refresh-progress" class="refresh-progress" max="1" value="0" hidden></progress>
     </div>
-    <div id="message" class="message" aria-live="polite"></div>
-    <progress id="refresh-progress" class="refresh-progress" max="1" value="0" hidden></progress>
   </header>
   <main>
-    <div class="provider-tabs" role="tablist" aria-label="Provider 视图">
-      <button id="providers-all-tab" type="button" role="tab" aria-selected="true" aria-controls="provider-list" data-provider-view="all">全部</button>
-      <button id="providers-recent-tab" type="button" role="tab" aria-selected="false" aria-controls="provider-list" tabindex="-1" data-provider-view="recent">最近访问</button>
-    </div>
     <div class="provider-search-bar">
       <label class="provider-search-field">
         <span class="search-icon" aria-hidden="true"></span>
-        <span class="visually-hidden">搜索 Provider</span>
-        <input id="provider-search" type="search" placeholder="搜索 Provider" autocomplete="off" spellcheck="false">
+        <span class="visually-hidden">搜索站点、域名、分组或备注</span>
+        <input id="provider-search" type="search" placeholder="搜索站点、域名、分组或备注" autocomplete="off" spellcheck="false">
       </label>
       <small id="provider-search-meta" class="provider-search-meta" aria-live="polite"></small>
     </div>
-    <section id="provider-list" class="provider-list" role="tabpanel" aria-labelledby="providers-all-tab" tabindex="0" aria-busy="true"><div class="empty">正在加载...</div></section>
+    <section id="favorites" aria-label="常用站点" hidden>
+      <div class="nav-caption">常用站点</div>
+      <div id="pinned-list"></div>
+    </section>
+    <div class="provider-tabs" role="tablist" aria-label="站点视图">
+      <button id="providers-recent-tab" type="button" role="tab" aria-selected="true" aria-controls="provider-list" data-provider-view="recent">最近访问</button>
+      <button id="providers-all-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="provider-list" data-provider-view="all">全部站点</button>
+      <button id="providers-balance-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="provider-list" data-provider-view="balance">余额监控</button>
+    </div>
+    <section id="provider-list" class="provider-list" role="tabpanel" aria-labelledby="providers-recent-tab" tabindex="0" aria-busy="true"><div class="empty">正在加载...</div></section>
   </main>
+  <dialog id="site-editor" aria-labelledby="editor-title">
+    <form id="site-form">
+      <h2 id="editor-title">收藏站点</h2>
+      <label>显示名称<input id="site-name" maxlength="100" autocomplete="off" placeholder="默认使用域名"></label>
+      <label>站点地址<input id="site-url" type="url" required maxlength="4096" placeholder="https://" autocomplete="off"></label>
+      <label class="check"><input id="site-pin" type="checkbox">固定到常用站点</label>
+      <label id="monitor-field">监控方式
+        <select id="site-monitor">
+          <option value="auto">自动监控（沿用原配置）</option>
+          <option value="visit">访问时更新</option>
+          <option value="paused">仅导航</option>
+        </select>
+      </label>
+      <label class="check" id="permission-field"><input id="site-access" type="checkbox">允许识别此站已打开的标签页并记录访问</label>
+      <p id="editor-note"></p>
+      <div id="editor-error" class="error" role="alert"></div>
+      <div class="editor-actions">
+        <button id="remove-site" type="button" class="danger">删除收藏</button>
+        <button id="forget-site" type="button">移出最近</button>
+        <button id="cancel-site" type="button">取消</button>
+        <button id="save-site" class="primary" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="./popup.js"></script>
 </body>
 </html>

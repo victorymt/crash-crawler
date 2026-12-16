@@ -19,7 +19,7 @@ export const OPENCODE_LOGIN_HINTS = [
   "Continue with GitHub",
   "Continue with Google"
 ];
-export const EZAICLUB_LOGIN_HINTS = ["Login - EZAIClub", "Login", "Sign in", "Sign up", "登录"];
+export const EZAICLUB_LOGIN_HINTS = ["/login", "Login - EZAIClub", "Login", "Sign in", "Sign up", "登录"];
 export const SILICONFLOW_LOGIN_HINTS = [
   "account.siliconflow.cn/login",
   "硅基流动统一登录",
@@ -75,8 +75,32 @@ export function pageTextTokens(text) {
   return String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
-export function isLoginHtml(url, html, hints) {
-  return hints.some((hint) => String(url || "").includes(hint) || String(html || "").includes(hint));
+export function isLoginHtml(url, html, hints = []) {
+  if (!hints.length) return false;
+  const routes = [];
+  try {
+    const page = new URL(url, "https://placeholder.invalid");
+    routes.push(page.pathname, page.host + page.pathname, page.protocol + "//" + page.host + page.pathname);
+    if (/^#!?\//.test(page.hash)) routes.push(page.hash.replace(/^#!?/, "").split("?")[0]);
+  } catch { /* Text-only input is still useful. */ }
+  const tokens = htmlTokens(html).map(text => text.replace(/\s+/g, " ").toLowerCase());
+  return hints.some(value => {
+    const hint = String(value).trim().toLowerCase();
+    if (!hint) return false;
+    if (/^(?:\/|[\w.-]+\.[a-z]+\/|https?:\/\/)/.test(hint)) {
+      const path = hint.replace(/\/$/, "");
+      return routes.some(route => {
+        const normalized = route.toLowerCase().replace(/\/$/, "");
+        return normalized === path || (path.startsWith("/") && normalized.endsWith(path));
+      });
+    }
+    if (/^(?:login|log in|sign in|sign up|登录|用户登录|登录账号|登录 \/ 注册)$/.test(hint)) {
+      return tokens.some(text => text.split(/\s+-\s+|\s*[|·–—]\s*/).includes(hint)
+        || (hint.includes("登录") && /^请(?:先|重新)?登录/.test(text))
+        || (hint === "sign in" && /^(?:please )?sign in to /.test(text)));
+    }
+    return tokens.some(text => text.includes(hint));
+  });
 }
 
 export function parsePercent(value) {

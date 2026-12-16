@@ -51,8 +51,7 @@ export async function collectGenericPage(config, context, deps) {
     ...defaultWaitOptions,
     ...(parserRules.readyPattern ? { readyPattern: parserRules.readyPattern } : {}),
     ...(parserRules.readySelector ? { readySelector: parserRules.readySelector } : {}),
-    ...(parserRules.waitOptions || {}),
-    loginHints
+    ...(parserRules.waitOptions || {})
   };
   const pages = [
     { id: "main", url: config.targetUrl, required: true },

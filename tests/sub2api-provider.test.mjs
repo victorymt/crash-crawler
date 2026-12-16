@@ -287,7 +287,8 @@ test("sub2api refreshes credentials after 401 and retries once", async () => {
   }
 });
 
-test("sub2api resyncs a newer browser session when refresh after 401 fails", async () => {
+test("sub2api resyncs a newer browser session when refresh after 401 fails", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const originalChrome = globalThis.chrome;
   const originalFetch = globalThis.fetch;
   const chromeState = installSub2ApiChromeStub({
@@ -301,6 +302,9 @@ test("sub2api resyncs a newer browser session when refresh after 401 fails", asy
     const path = new URL(String(url)).pathname;
     if (path === "/api/v1/auth/refresh") {
       refreshCount += 1;
+      // A later browser update must have a strictly newer timestamp, even
+      // when both mock requests finish within one real clock tick.
+      t.mock.timers.tick(1);
       chromeState.setSession({
         authToken: "browser-access",
         refreshToken: "browser-refresh",
@@ -350,7 +354,8 @@ test("sub2api resyncs a newer browser session when refresh after 401 fails", asy
   }
 });
 
-test("sub2api rejects a browser session from a different account", async () => {
+test("sub2api rejects a browser session from a different account", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const originalChrome = globalThis.chrome;
   const originalFetch = globalThis.fetch;
   const chromeState = installSub2ApiChromeStub({
@@ -385,6 +390,7 @@ test("sub2api rejects a browser session from a different account", async () => {
     };
     assert.equal((await collectProvider(config)).status, "ok");
 
+    t.mock.timers.tick(1);
     chromeState.setSession({
       authToken: "bob-access",
       refreshToken: "",

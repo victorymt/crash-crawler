@@ -42,6 +42,7 @@ import {
 } from "../shared/provider_definitions.js";
 import {
   attachCollectionDiagnostics,
+  CollectionError,
   createCollectionContext,
   decorateCollectionError,
   NeedsVisitError,
@@ -140,6 +141,15 @@ async function fetchJson(url, options = {}) {
   });
 }
 
+function checkProviderAccess(response, providerName) {
+  if (response.status === 401) {
+    throw new NotLoggedInError(`Current browser is not logged in to ${providerName}`);
+  }
+  if (response.status === 403) {
+    throw new CollectionError("ACCESS_DENIED", `${providerName} 拒绝访问（HTTP 403）`);
+  }
+}
+
 async function fetchNewApiJson(url, options = {}) {
   return requestWithTimeout(url, {
     credentials: "include",
@@ -150,9 +160,7 @@ async function fetchNewApiJson(url, options = {}) {
     }
   }, async (response) => {
     const contentType = response.headers?.get?.("content-type") || "";
-    if (response.status === 401 || response.status === 403) {
-      throw new NotLoggedInError("Current browser is not logged in to New API");
-    }
+    checkProviderAccess(response, "New API");
     if (response.status === 404 || (contentType && !contentType.includes("json"))) return null;
     let payload = null;
     try {
@@ -210,9 +218,7 @@ async function fetchSub2ApiJson(url, token, providerName = "Sub2API") {
     } catch {
       payload = null;
     }
-    if (response.status === 401 || response.status === 403) {
-      throw new NotLoggedInError(`Current browser is not logged in to ${providerName}`);
-    }
+    checkProviderAccess(response, providerName);
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new Error(payload?.message || `${providerName} API returned HTTP ${response.status}`);
@@ -563,14 +569,10 @@ export async function extractTokensFromTab(tabId, waitOptions = {}, selectorRule
       }
 
       const finalPageText = options.selectorOnly ? "" : pageText();
-      const loginText = options.selectorOnly
-        ? `${location.href}\n${document.title}`
-        : `${location.href}\n${document.title}\n${finalPageText}`;
       return {
         title: document.title,
         url: location.href,
         text: finalPageText,
-        loginDetected: (options.loginHints || []).some((hint) => loginText.includes(hint)),
         jsonScripts: options.selectorOnly ? [] : Array.from(document.querySelectorAll('script[type="application/json"], script#__NEXT_DATA__'))
           .slice(0, options.maxJsonScripts)
           .map((node) => truncate(node.textContent || "", options.maxJsonScriptLength))
@@ -578,7 +580,7 @@ export async function extractTokensFromTab(tabId, waitOptions = {}, selectorRule
         selectorResults
       };
     },
-    args: [{ ...effectiveWaitOptions, loginHints: waitOptions.loginHints || [] }]
+    args: [effectiveWaitOptions]
   });
   if (!result) return null;
   const tokens = pageTextTokens(result.text);
@@ -684,44 +686,31 @@ function tabMatchScore(tabUrl, target) {
 }
 
 async function tokensFromUrl(url, loginHints, loginError, options = {}) {
-  const isLoginPage = (page) => page?.loginDetected === true
-    || isLoginHtml(page?.url, `${page?.title || ""}\n${page?.text || ""}`, loginHints);
-  const openTab = await getOpenTabTokens(url, options);
-  if (openTab?.tokens?.length || Object.keys(openTab?.selectorResults || {}).length) {
-    if (isLoginPage(openTab)) {
+  function usablePage(page) {
+    if (!page) return false;
+    if (isLoginHtml(page.url, `${page.title || ""}\n${page.text || ""}`, loginHints)) {
       throw new NotLoggedInError(loginError);
     }
+    return Boolean(page.tokens?.length || Object.keys(page.selectorResults || {}).length);
+  }
+  const openTab = await getOpenTabTokens(url, options);
+  if (usablePage(openTab)) {
     if (options.renderFallback && options.shouldUseRenderedTokens?.(openTab.tokens, openTab)) {
       const rendered = await getRenderedTabTokens(url, options);
-      if (rendered?.tokens?.length || Object.keys(rendered?.selectorResults || {}).length) {
-        if (isLoginPage(rendered)) {
-          throw new NotLoggedInError(loginError);
-        }
-        return rendered;
-      }
+      if (usablePage(rendered)) return rendered;
     }
     return openTab;
   }
   if (options.selectorRules?.length) {
     const rendered = await getRenderedTabTokens(url, options);
-    if (rendered && (rendered.tokens?.length || Object.keys(rendered.selectorResults || {}).length)) {
-      if (isLoginPage(rendered)) throw new NotLoggedInError(loginError);
-      return rendered;
-    }
+    if (usablePage(rendered)) return rendered;
   }
   const page = await fetchText(url);
-  if (isLoginHtml(page.url, page.text, loginHints)) {
-    throw new NotLoggedInError(loginError);
-  }
+  if (isLoginHtml(page.url, page.text, loginHints)) throw new NotLoggedInError(loginError);
   const fetchedTokens = htmlTokens(page.text);
   if (options.renderFallback && options.shouldUseRenderedTokens?.(fetchedTokens, null)) {
     const rendered = await getRenderedTabTokens(url, options);
-    if (rendered?.tokens?.length || Object.keys(rendered?.selectorResults || {}).length) {
-      if (isLoginPage(rendered)) {
-        throw new NotLoggedInError(loginError);
-      }
-      return rendered;
-    }
+    if (usablePage(rendered)) return rendered;
   }
   return { url: page.url, tokens: fetchedTokens };
 }
@@ -1221,9 +1210,7 @@ async function fetchEzaiclubJson(url, token) {
       Authorization: `Bearer ${token}`
     }
   }, async (response) => {
-    if (response.status === 401 || response.status === 403) {
-      throw new NotLoggedInError("Current browser is not logged in to EZAICLUB");
-    }
+    checkProviderAccess(response, "EZAICLUB");
     if (!response.ok) {
       throw new Error(`EZAICLUB API returned HTTP ${response.status}`);
     }
@@ -1434,9 +1421,7 @@ async function fetchSiliconflowJson(url, subjectId) {
       "x-subject-id": subjectId
     }
   }, async (response) => {
-    if (response.status === 401 || response.status === 403) {
-      throw new NotLoggedInError("Current browser is not logged in to SiliconFlow");
-    }
+    checkProviderAccess(response, "SiliconFlow");
     if (!response.ok) {
       throw new Error(`SiliconFlow API returned HTTP ${response.status}`);
     }
@@ -1456,8 +1441,10 @@ async function collectSiliconflowViaApi(config, context) {
   if (!subjectId) return null;
   const origin = "https://cloud.siliconflow.cn";
   let authenticationError = null;
+  let requestError = null;
   const fetchOptional = (url) => fetchSiliconflowJson(url, subjectId).catch((error) => {
     if (error instanceof NotLoggedInError) authenticationError = error;
+    requestError ??= error;
     return null;
   });
   const [profile, balanceWallets, couponWallets] = await Promise.all([
@@ -1472,6 +1459,7 @@ async function collectSiliconflowViaApi(config, context) {
   }
 
   const payloads = [profile, balanceWallets, couponWallets].filter(Boolean);
+  if (!payloads.length && requestError) throw requestError;
   if (!payloads.length) return null;
   if (payloads.every((item) => item?.code != null && !siliconflowApiOk(item))) {
     throw new Error(payloads[0]?.message || "SiliconFlow wallet API rejected the request");

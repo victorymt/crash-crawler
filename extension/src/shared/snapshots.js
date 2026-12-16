@@ -156,6 +156,28 @@ export function preservePreviousChannels(snapshot, previous) {
   };
 }
 
+const failureLabels = {
+  ACCOUNT_MISMATCH: "账号不匹配",
+  PERMISSION_REQUIRED: "需授权",
+  ACCESS_DENIED: "访问受限",
+  NETWORK_ERROR: "网络异常",
+  TIMEOUT: "检查超时",
+  API_REJECTED: "接口拒绝请求",
+  TAB_CLOSED: "页面已关闭",
+  SCHEMA_MISMATCH: "未识别数据"
+};
+
+// A stale snapshot still has a specific reason for the failed check.
+export function snapshotHealth(snapshot = {}) {
+  const { status, errorCode } = snapshot;
+  if (status === "ok") return { group: "ok", label: "正常" };
+  if (errorCode === "NOT_LOGGED_IN" || status === "needs_login") return { group: "login", label: "需要登录" };
+  if (errorCode === "NEEDS_VISIT" || status === "needs_visit") return { group: "visit", label: "待访问" };
+  if (status === "idle" || !status) return { group: "idle", label: "未检查" };
+  const fallback = status === "unconfigured" ? "未配置" : "检查失败";
+  return { group: "error", label: failureLabels[errorCode] || fallback };
+}
+
 export function snapshotNeedsRetry(snapshot, { channelsOnly = false } = {}) {
   if (!snapshot || typeof snapshot !== "object") return false;
   if (channelsOnly && !providerSupportsCapability(

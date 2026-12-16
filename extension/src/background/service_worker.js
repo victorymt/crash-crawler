@@ -7,6 +7,10 @@ import {
   getExtensionSettings,
   getProviderConfigs,
   getRecentVisits,
+  getMonitoredConfigs,
+  getNavigation,
+  navigationOnly,
+  updateNavigation,
   getSnapshots,
   importProviderConfig,
   importProviderConfigs,
@@ -29,8 +33,10 @@ import {
 import { clearProviderSessionHints } from "../providers/session_cache.js";
 import { getRefreshRun } from "./refresh_job_store.js";
 import { recoverRefreshRun, runRefreshBatch } from "./refresh_runner.js";
-import { configsForObservedUrl, syncVisitObserver } from "./visit_observer.js";
+import { configsForObservedUrl, createVisitScheduler, syncVisitObserver as registerVisitObserver } from "./visit_observer.js";
 import { createMessageCommandHandlers } from "./message_commands.js";
+import { monitoredProviders, navigationSites } from "../shared/navigation.js";
+import { openSite } from "./navigation.js";
 import { registerRecentVisitListeners } from "./recent_visits.js";
 
 export const AUTO_REFRESH_ALARM = "providers:autoRefresh";
@@ -39,12 +45,10 @@ export const AUTO_REFRESH_ALARM = "providers:autoRefresh";
 let refreshBatchFlight = null;
 let refreshBatchCancelController = null;
 const providerRefreshes = new Map();
-const observedRefreshTimes = new Map();
 let configMutationChain = Promise.resolve();
-const OBSERVED_REFRESH_THROTTLE_MS = 15_000;
 
-async function publicConfigs() {
-  return (await getProviderConfigs()).filter((config) => config.enabled);
+async function syncVisitObserver() {
+  return registerVisitObserver(await getMonitoredConfigs("page-visit"));
 }
 
 /** Paint the toolbar badge; a hidden badge clears the text but keeps the tooltip. */
@@ -69,22 +73,23 @@ async function updateActionBadge(snapshots, { visible = true } = {}) {
 
 async function syncBadgeFromStorage() {
   const [configs, snapshots, settings] = await Promise.all([
-    getProviderConfigs(),
+    getMonitoredConfigs(),
     getSnapshots(),
     getExtensionSettings()
   ]);
-  const enabled = configs.filter((config) => config.enabled);
-  const list = enabled.map((config) => snapshots[config.id] || blankSnapshot(config));
+  const list = configs.map((config) => snapshots[config.id] || blankSnapshot(config));
   await updateActionBadge(list, { visible: settings.showActionBadge !== false });
 }
 
 async function listProviders() {
-  const configs = await publicConfigs();
+  const all = await getProviderConfigs();
+  const navigation = await getNavigation(all);
+  const configs = monitoredProviders(all, navigation);
   const snapshots = await getSnapshots();
   const settings = await getExtensionSettings();
   const recentVisits = await getRecentVisits();
   const providers = configs.map((config) => snapshots[config.id] || blankSnapshot(config));
-  return { providers, configs, settings, recentVisits };
+  return { providers, configs, settings, recentVisits, navigation, sites: navigationSites(all, navigation) };
 }
 
 async function collectOne(config, previousSnapshot, context = {}) {
@@ -133,7 +138,7 @@ async function mutateConfigs(work) {
 }
 
 async function refreshProvider(providerId) {
-  const configs = await getProviderConfigs();
+  const configs = await getMonitoredConfigs();
   const config = configs.find((item) => item.id === providerId);
   if (!config) throw new Error(`unknown provider: ${providerId}`);
   const snapshots = await getSnapshots();
@@ -153,6 +158,8 @@ async function testProvider(providerInput) {
     ? configs.find((item) => item.id === providerInput)
     : normalizeProviderConfig(providerInput);
   if (!config) throw new Error(`unknown provider: ${providerInput}`);
+  const navigation = await getNavigation(configs);
+  if (navigation.navigationOnly || navigation.paused.includes(config.id)) throw new Error("请先在插件弹窗关闭仅导航模式");
   return collectProvider(config, { trigger: "test", tabPolicy: "allow-hidden-tabs" });
 }
 
@@ -220,6 +227,8 @@ async function addDetectedProvider(page) {
   const parsed = new URL(page.url);
   const before = await getProviderConfigs();
   const existing = configForOrigin(before, origin);
+  const navigation = await getNavigation(before);
+  if (navigation.navigationOnly || navigation.paused.includes(existing?.id)) throw new Error("请先关闭仅导航模式");
   if (existing && existing.type !== "page") {
     return {
       provider: existing,
@@ -266,7 +275,7 @@ async function addDetectedProvider(page) {
       rechargeRatio: previous.rechargeRatio ?? 1
     });
     return {
-      provider: await saveProviderConfig(provider),
+      provider: await saveProviderConfig(provider, { adoptBookmark: true }),
       added: !duplicate,
       upgraded: Boolean(duplicate)
     };
@@ -277,32 +286,29 @@ async function addDetectedProvider(page) {
 
   const snapshot = detectedSnapshotForProvider(detected.snapshot, savedResult.provider);
   await saveCurrentProviderSnapshot(snapshot);
-  await syncVisitObserver(await getProviderConfigs());
+  await syncVisitObserver();
   await syncBadgeFromStorage();
   return { ...savedResult, snapshot, detectedType: detected.type };
 }
 
-async function refreshObservedProviders(pageUrl) {
-  const configs = configsForObservedUrl(await getProviderConfigs(), pageUrl);
-  const now = Date.now();
-  const selected = configs.filter((config) => {
-    const previous = observedRefreshTimes.get(config.id) || 0;
-    if (now - previous < OBSERVED_REFRESH_THROTTLE_MS) return false;
-    observedRefreshTimes.set(config.id, now);
-    return true;
-  });
-  if (!selected.length) return [];
-
+const scheduleVisit = createVisitScheduler(async (id, pageUrl) => {
+  // Recheck eligibility after waiting. A site may have been paused or removed.
+  const configs = configsForObservedUrl(await getMonitoredConfigs("page-visit"), pageUrl);
+  const config = configs.find(item => item.id === id);
+  if (!config) return null;
   const previous = await getSnapshots();
-  const saved = await Promise.all(selected.map(async (config) => {
-    const snapshot = await collectOneExclusive(config, previous[config.id], {
-      trigger: "page-visit",
-      tabPolicy: "reuse-open-tabs"
-    });
-    return saveCurrentProviderSnapshot(snapshot);
-  }));
-  await syncBadgeFromStorage();
-  return saved.filter(Boolean);
+  const snapshot = await collectOneExclusive(config, previous[id], {
+    trigger: "page-visit",
+    tabPolicy: "reuse-open-tabs"
+  });
+  return saveCurrentProviderSnapshot(snapshot);
+});
+
+async function refreshObservedProviders(pageUrl) {
+  const configs = configsForObservedUrl(await getMonitoredConfigs("page-visit"), pageUrl);
+  const saved = (await Promise.all(configs.map(config => scheduleVisit(config.id, pageUrl)))).filter(Boolean);
+  if (saved.length) await syncBadgeFromStorage();
+  return saved;
 }
 
 function observedPageUrl(message, sender) {
@@ -319,7 +325,7 @@ function observedPageUrl(message, sender) {
 }
 
 async function refreshAllProviders(context = {}) {
-  const configs = await publicConfigs();
+  const configs = await getMonitoredConfigs(context.trigger);
   const previous = await getSnapshots();
   const controller = new AbortController();
   refreshBatchCancelController = controller;
@@ -340,7 +346,7 @@ async function refreshAllProviders(context = {}) {
 }
 
 async function failedProviderConfigs({ channelsOnly = false } = {}) {
-  const allConfigs = await publicConfigs();
+  const allConfigs = await getMonitoredConfigs();
   const configs = channelsOnly ? channelProviderConfigs(allConfigs) : allConfigs;
   const snapshots = await getSnapshots();
   const run = await getRefreshRun();
@@ -351,7 +357,7 @@ async function failedProviderConfigs({ channelsOnly = false } = {}) {
   );
   return configs.filter((config) => {
     const snapshot = snapshots[config.id];
-    return failedIds.has(config.id) || snapshotNeedsRetry(snapshot, { channelsOnly });
+    return snapshotNeedsRetry(snapshot, { channelsOnly }) || (!snapshot && failedIds.has(config.id));
   });
 }
 
@@ -409,7 +415,7 @@ async function refreshFailedChannelProviders(context = {}) {
 }
 
 async function refreshChannelProviders(context = {}) {
-  const configs = channelProviderConfigs(await getProviderConfigs());
+  const configs = channelProviderConfigs(await getMonitoredConfigs());
   const previous = await getSnapshots();
   const controller = new AbortController();
   refreshBatchCancelController = controller;
@@ -462,7 +468,7 @@ async function runExclusiveRefresh(scope, context, work) {
 }
 
 async function refreshAllProvidersExclusive(context = {}) {
-  return runExclusiveRefresh("all", context, refreshAllProviders);
+  return runExclusiveRefresh(context.trigger === "auto" ? "auto" : "all", context, refreshAllProviders);
 }
 
 async function refreshFailedProvidersExclusive(context = {}) {
@@ -481,7 +487,7 @@ export async function syncAutoRefreshAlarm(settingsInput) {
   if (!globalThis.chrome?.alarms?.create) return null;
   const settings = settingsInput || await getExtensionSettings();
   await chrome.alarms.clear(AUTO_REFRESH_ALARM);
-  if (!settings.autoRefreshMinutes) return { enabled: false, periodMinutes: 0 };
+  if (!settings.autoRefreshMinutes || await navigationOnly()) return { enabled: false, periodMinutes: 0 };
   // First fire after one full period so enabling does not immediately open tabs.
   await chrome.alarms.create(AUTO_REFRESH_ALARM, {
     delayInMinutes: settings.autoRefreshMinutes,
@@ -491,6 +497,7 @@ export async function syncAutoRefreshAlarm(settingsInput) {
 }
 
 async function runAutoRefresh(contextInput = null) {
+  if (await navigationOnly()) return;
   await markAutoRefreshStarted();
   try {
     const context = contextInput || {
@@ -507,7 +514,7 @@ async function runAutoRefresh(contextInput = null) {
 }
 
 async function bootstrap() {
-  await syncVisitObserver(await getProviderConfigs());
+  await syncVisitObserver();
   await syncBadgeFromStorage();
   await syncAutoRefreshAlarm();
 }
@@ -536,6 +543,9 @@ if (globalThis.chrome?.alarms?.onAlarm) {
 }
 
 const messageHandlers = createMessageCommandHandlers({
+  openSite,
+  updateNavigation,
+  getMonitoredConfigs,
   listProviders,
   refreshProvider,
   refreshAllProvidersExclusive,

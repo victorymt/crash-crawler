@@ -3,7 +3,7 @@ import {
   PROVIDER_CAPABILITIES,
   providerSupportsCapability
 } from "../shared/provider_definitions.js";
-import { snapshotNeedsRetry } from "../shared/snapshots.js";
+import { snapshotHealth, snapshotNeedsRetry } from "../shared/snapshots.js";
 
 let snapshots = [];
 let settings = {};
@@ -156,11 +156,10 @@ function latestChannelCheck() {
 }
 
 function providerHealthState(provider) {
-  if (provider.status === "needs_login") return { label: "需要登录", tone: "needs-login" };
-  if (provider.status === "needs_visit") return { label: "需要访问", tone: "warning" };
-  if (provider.channelsStale || provider.status === "stale") return { label: "使用旧数据", tone: "warning" };
-  if (provider.error || provider.status === "error") return { label: "采集失败", tone: "error" };
-  if (provider.status === "idle") return { label: "尚未刷新", tone: "idle" };
+  const { group, label } = snapshotHealth(provider);
+  if (group !== "ok") return { label, tone: { login: "needs-login", visit: "warning", idle: "idle" }[group] || "error" };
+  if (provider.channelsStale) return { label: "使用旧数据", tone: "warning" };
+  if (provider.error) return { label: "采集失败", tone: "error" };
   if (!Number(provider.channelCount)) return { label: "暂无渠道", tone: "idle" };
   return { label: "正常", tone: "ok" };
 }
@@ -176,6 +175,7 @@ function providerHealthRows() {
       name: snapshot.name || snapshot.id,
       url: snapshot.url || "",
       status: snapshot.status || "unknown",
+      errorCode: snapshot.errorCode,
       error: snapshot.error || snapshot.channelError || "",
       channelCount: (snapshot.channels || []).length,
       channelCheckedAt: snapshot.channelCheckedAt || null,
@@ -193,7 +193,7 @@ function renderProviderHealth(providers) {
     const fallback = Number.isFinite(checkedAt)
       ? `上次成功 ${new Date(checkedAt).toLocaleString()}`
       : "尚无成功记录";
-    const detail = String(provider.error || fallback).slice(0, 180);
+    const detail = [provider.channelsStale && `使用旧数据 · ${fallback}`, provider.error].filter(Boolean).join(" · ").slice(0, 180) || fallback;
     const content = `<strong>${escapeHtml(provider.name)}</strong><span class="provider-health-status ${state.tone}">${escapeHtml(state.label)}</span><small>${escapeHtml(detail)}</small>`;
     return provider.url
       ? `<a href="${escapeHtml(provider.url)}" data-provider-id="${escapeHtml(provider.id)}" target="_blank" rel="noopener noreferrer">${content}</a>`
@@ -471,7 +471,7 @@ document.getElementById("channel-provider-health").addEventListener("click", (ev
 if (chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || activeOperation) return;
-    if (changes.providerSnapshots) loadStatus().catch((error) => setMessage(error.message, true));
+    if (changes.providerSnapshots || changes.siteNavigation) loadStatus().catch((error) => setMessage(error.message, true));
   });
 }
 

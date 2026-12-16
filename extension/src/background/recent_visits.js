@@ -10,7 +10,9 @@ export function registerRecentVisitListeners(browser = globalThis.chrome) {
       const window = await browser.windows.get(tab.windowId);
       if (!window.focused) return;
       const origin = visitOrigin(tab.url);
-      if (!origin || !await browser.permissions.contains({ origins: [`${origin}/*`] })) return;
+      if (!origin) return;
+      const url = new URL(origin);
+      if (!await browser.permissions.contains({ origins: [`${url.protocol}//${url.hostname}/*`] })) return;
 
       // Recheck after async permission lookup: the user may have switched tabs.
       const current = await browser.tabs.get(tabId);
