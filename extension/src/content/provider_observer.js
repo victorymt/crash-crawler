@@ -29,6 +29,9 @@
   addEventListener("pageshow", schedule);
   addEventListener("popstate", schedule);
   addEventListener("hashchange", schedule);
+  // SPA login redirects via pushState/replaceState need not fire popstate
+  // or produce a quiet period between live dashboard updates.
+  globalThis.navigation?.addEventListener("navigatesuccess", schedule);
   document.addEventListener("visibilitychange", schedule);
   if (document.documentElement && globalThis.MutationObserver) {
     // Live counters can mutate indefinitely. Report once per burst and again

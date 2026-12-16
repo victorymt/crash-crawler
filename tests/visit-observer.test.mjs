@@ -54,7 +54,7 @@ test("content observer reports the final change after a login redirect without p
   const location = { href: "https://relay.test/login" };
   const document = { documentElement: {}, addEventListener };
   runInNewContext(source, {
-    Date, setTimeout, clearTimeout, document, location, addEventListener,
+    Date, setTimeout, clearTimeout, document, location, addEventListener, navigation: { addEventListener },
     MutationObserver: class { constructor(handler) { events.mutate = handler; } observe() {} },
     chrome: { runtime: { sendMessage(message) { messages.push(message.url); } } }
   });
@@ -77,6 +77,15 @@ test("content observer reports the final change after a login redirect without p
   events.visibilitychange();
   tick(1000);
   assert.equal(messages.length, 3);
+  // SPA navigation can happen during a burst of mutations with no popstate.
+  events.mutate();
+  for (let i = 0; i < 32; i++) { tick(500); events.mutate(); }
+  assert.equal(messages.length, 4);
+  location.href = "https://relay.test/account";
+  events.navigatesuccess();
+  for (let i = 0; i < 30; i++) { tick(500); events.mutate(); }
+  assert.equal(messages.length, 5);
+  assert.equal(messages.at(-1), location.href);
 });
 
 test("worker merges visits across documents while a check is running and during cooldown", async t => {

@@ -1,6 +1,6 @@
 import { linksForConfig, normalizeProviderConfig } from "../shared/config.js";
 import { summarizeChannelRefresh } from "../shared/channels.js";
-import { badgeFromSnapshots, blankSnapshot, errorSnapshot, preservePreviousChannels, snapshotNeedsRetry } from "../shared/snapshots.js";
+import { autoRefreshPlan, badgeFromSnapshots, blankSnapshot, errorSnapshot, preservePreviousChannels, snapshotNeedsRetry } from "../shared/snapshots.js";
 import {
   exportProviderConfig,
   deleteProviderConfig,
@@ -89,7 +89,11 @@ async function listProviders() {
   const settings = await getExtensionSettings();
   const recentVisits = await getRecentVisits();
   const providers = configs.map((config) => snapshots[config.id] || blankSnapshot(config));
-  return { providers, configs, settings, recentVisits, navigation, sites: navigationSites(all, navigation) };
+  return {
+    providers, configs, settings, recentVisits, navigation,
+    sites: navigationSites(all, navigation),
+    supportsAutoRetry: true
+  };
 }
 
 async function collectOne(config, previousSnapshot, context = {}) {
@@ -98,7 +102,7 @@ async function collectOne(config, previousSnapshot, context = {}) {
     return preservePreviousChannels(await collectProvider(config, context), previousSnapshot);
   } catch (error) {
     if (context.cancelSignal?.aborted) throw error;
-    return errorSnapshot(config, previousSnapshot, error);
+    return errorSnapshot(config, previousSnapshot, error, context);
   }
 }
 
@@ -292,6 +296,9 @@ async function addDetectedProvider(page) {
 }
 
 const scheduleVisit = createVisitScheduler(async (id, pageUrl) => {
+  // A check started before a login redirect may still see the logged-out page.
+  // Let it finish before sampling the page that triggered this visit.
+  await providerRefreshes.get(id)?.promise.catch(() => undefined);
   // Recheck eligibility after waiting. A site may have been paused or removed.
   const configs = configsForObservedUrl(await getMonitoredConfigs("page-visit"), pageUrl);
   const config = configs.find(item => item.id === id);
@@ -325,8 +332,13 @@ function observedPageUrl(message, sender) {
 }
 
 async function refreshAllProviders(context = {}) {
-  const configs = await getMonitoredConfigs(context.trigger);
+  const monitored = await getMonitoredConfigs(context.trigger);
   const previous = await getSnapshots();
+  const now = Date.now();
+  const configs = context.trigger !== "auto" ? monitored : monitored.filter(config => {
+    const plan = autoRefreshPlan(config, previous[config.id], context.autoRefreshMinutes);
+    return !plan.waitingForLogin && (plan.retryAt == null || plan.retryAt <= now);
+  });
   const controller = new AbortController();
   refreshBatchCancelController = controller;
   try {
@@ -496,17 +508,23 @@ export async function syncAutoRefreshAlarm(settingsInput) {
   return { enabled: true, periodMinutes: settings.autoRefreshMinutes };
 }
 
-async function runAutoRefresh(contextInput = null) {
+async function runAutoRefresh(contextInput = null, scheduledTime = Date.now()) {
   if (await navigationOnly()) return;
-  await markAutoRefreshStarted();
+  if (!contextInput && !(await getExtensionSettings()).autoRefreshMinutes) return;
+  const settings = await markAutoRefreshStarted();
   try {
-    const context = contextInput || {
+    const now = Date.now();
+    const context = {
       trigger: "auto",
-      tabPolicy: (await getExtensionSettings()).autoRefreshTabPolicy
+      tabPolicy: contextInput?.tabPolicy ?? settings.autoRefreshTabPolicy,
+      autoRefreshMinutes: settings.autoRefreshMinutes,
+      // Anchor backoff to the alarm, so time spent collecting doesn't cost
+      // the provider an extra interval. Ignore stale timestamps after sleep.
+      autoStartedAt: now - scheduledTime < settings.autoRefreshMinutes * 60_000
+        ? scheduledTime : now
     };
     const providers = await refreshAllProvidersExclusive(context);
-    const settings = await markAutoRefreshCompleted();
-    return { providers, settings };
+    return { providers, settings: await markAutoRefreshCompleted() };
   } catch (error) {
     await markAutoRefreshFailed(error);
     throw error;
@@ -538,7 +556,7 @@ chrome.runtime.onStartup?.addListener?.(() => {
 if (globalThis.chrome?.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm?.name !== AUTO_REFRESH_ALARM) return;
-    runAutoRefresh().catch(() => undefined);
+    return runAutoRefresh(null, alarm.scheduledTime).catch(() => undefined);
   });
 }
 

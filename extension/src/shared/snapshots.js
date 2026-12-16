@@ -86,12 +86,40 @@ export function blankSnapshot(config, status = "idle", error = null) {
   };
 }
 
-export function errorSnapshot(config, previous, error) {
+// Only scheduled checks consume a retry. A visit or a manual check can always
+// recover the site, but a failed one must not restart its timer or clear a pause.
+function retryState(config, snapshot) {
+  if (!snapshot || snapshot.status === "ok" ||
+      (snapshot.type && snapshot.type !== config.type) ||
+      (snapshot.url && snapshot.url !== config.targetUrl)) return null;
+  // Includes login failures saved by versions without retry metadata.
+  if (snapshotHealth(snapshot).group === "login") return { waitingForLogin: true };
+  return snapshot.autoRetry || null;
+}
+
+export function autoRefreshPlan(config, snapshot, minutes) {
+  const retry = retryState(config, snapshot);
+  if (retry?.waitingForLogin) return { waitingForLogin: true };
+  if (!minutes || !Number.isFinite(retry?.at) || !Number.isInteger(retry.failures)) return {};
+  const delayMinutes = Math.min(24 * 60, minutes * 2 ** retry.failures);
+  return { retryAt: retry.at + delayMinutes * 60_000 };
+}
+
+export function errorSnapshot(config, previous, error, context = {}) {
   const staleMetrics = previous?.metrics || [];
   const staleBalances = previous?.balances || [];
   const staleUsage = previous?.usage || [];
   const hasStaleData = Boolean(staleMetrics.length || staleBalances.length || staleUsage.length);
   const errorCode = classifyCollectionError(error);
+  let autoRetry = retryState(config, previous);
+  if (errorCode === "NOT_LOGGED_IN") {
+    autoRetry = { waitingForLogin: true };
+  } else if (context.trigger === "auto" && !autoRetry?.waitingForLogin) {
+    autoRetry = {
+      failures: (autoRetry?.failures || 0) + 1,
+      at: context.autoStartedAt ?? Date.now()
+    };
+  }
   const authStatus = {
     ACCOUNT_MISMATCH: "account_mismatch",
     NOT_LOGGED_IN: "login_required",
@@ -139,6 +167,7 @@ export function errorSnapshot(config, previous, error) {
     recommendation: previous?.recommendation || "watch",
     error: sanitizeDiagnosticMessage(error?.message || error),
     errorCode,
+    ...(autoRetry ? { autoRetry } : {}),
     ...(Object.keys(raw).length ? { raw } : {})
   };
 }

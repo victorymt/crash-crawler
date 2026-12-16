@@ -21,7 +21,7 @@ import {
   moveProviderGroup,
   renameProviderGroup
 } from "../shared/provider_groups.js";
-import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
+import { bindProviderSearch, filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
 import { clone, escapeHtml, uniqueId } from "./utils.js";
 import { createLocalSyncController } from "./local_sync_panel.js";
 
@@ -1328,8 +1328,8 @@ if (typeof document !== "undefined") {
   document.getElementById("providers").addEventListener("dragover", handleLayoutDragOver);
   document.getElementById("providers").addEventListener("drop", handleLayoutDrop);
   document.getElementById("providers").addEventListener("dragend", clearDragState);
-  document.getElementById("provider-search").addEventListener("input", (event) => {
-    providerSearchQuery = event.target.value;
+  bindProviderSearch(document.getElementById("provider-search"), value => {
+    providerSearchQuery = value;
     renderProviderList();
   });
   document.getElementById("source-form").addEventListener("click", (event) => {

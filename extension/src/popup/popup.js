@@ -1,6 +1,6 @@
 import { groupProviderConfigs } from "../shared/provider_groups.js";
-import { snapshotHealth, snapshotNeedsRetry } from "../shared/snapshots.js";
-import { filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
+import { autoRefreshPlan, snapshotHealth, snapshotNeedsRetry } from "../shared/snapshots.js";
+import { bindProviderSearch, filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
 import { normalizeRecentVisits, recentProviderConfigs } from "../shared/recent_visits.js";
 import { visitPeriod } from "../shared/navigation.js";
 import { createNavigation, popupNavigation } from "./navigation.js";
@@ -13,6 +13,7 @@ let providersLoadError = "";
 let currentPage = null;
 const collapsedGroups = new Set();
 let extensionSettings = {};
+let supportsAutoRetry = false;
 let groupCollapseInitialized = false;
 let groupCollapseDefault = null;
 let knownGroupNames = new Set();
@@ -230,6 +231,16 @@ function balanceHtml(balance) {
   </div>`;
 }
 
+function refreshHint(config, snapshot) {
+  if (navigation.visitOnly.includes(config.id)) return "访问时更新";
+  const minutes = extensionSettings.autoRefreshMinutes;
+  if (!minutes || !supportsAutoRetry) return "";
+  const plan = autoRefreshPlan(config, snapshot, minutes);
+  if (plan.waitingForLogin) return "定时刷新已暂停，检查成功后恢复";
+  if (plan.retryAt > Date.now()) return `已降低刷新频率 · ${checkTime(plan.retryAt)} 后自动重试`;
+  return "";
+}
+
 function providerCardHtml(config) {
   const snapshot = snapshots.find((item) => item.id === config.id) || {};
   const health = snapshotHealth(snapshot);
@@ -242,8 +253,11 @@ function providerCardHtml(config) {
     : (snapshot.metrics || []).filter((item) => !balanceKeys.has(`${item.key}|${item.label}|${item.value}`));
   const links = (snapshot.links || config.links || []).filter(link => link.url !== config.targetUrl);
   const hasData = balances.length || usage.length;
+  const hint = refreshHint(config, snapshot);
   const guidance = {
-    login: "请打开站点确认登录，再重新检查。",
+    login: config.refreshOnVisit || navigation.visitOnly.includes(config.id)
+      ? "请打开站点登录，保持页面可见，插件会自动检查。"
+      : "请打开站点登录，再点击「重新检查」。",
     visit: "请先打开站点，保持页面可见后重新检查。"
   }[health.group] || (snapshot.errorCode === "PERMISSION_REQUIRED" ? "请在扩展设置中允许访问此站点。" : snapshot.error);
   return `<article class="provider-card">
@@ -253,7 +267,7 @@ function providerCardHtml(config) {
           <div class="provider-heading">
             <div class="provider-name">${escapeHtml(config.name)}</div>
             <div class="provider-meta">成功 ${checkTime(snapshot.updatedAt)} · 检查 ${checkTime(snapshot.checkedAt)}</div>
-            ${navigation.visitOnly.includes(config.id) ? '<div class="provider-meta">访问时更新</div>' : ""}
+            ${hint ? `<div class="provider-meta">${escapeHtml(hint)}</div>` : ""}
             ${config.note ? `<div class="provider-note" title="${escapeHtml(config.note)}">${escapeHtml(config.note)}</div>` : ""}
           </div>
         </div>
@@ -418,6 +432,7 @@ async function loadStatus() {
   configs = Array.isArray(data.configs) ? data.configs : [];
   snapshots = Array.isArray(data.providers) ? data.providers : [];
   extensionSettings = data.settings || {};
+  supportsAutoRetry = data.supportsAutoRetry === true;
   recentVisits = normalizeRecentVisits(data.recentVisits);
   providersLoaded = true;
   providersLoadError = "";
@@ -601,7 +616,7 @@ let navigation = popupNavigation();
 const nav = createNavigation({
   sendMessage, escapeHtml, render,
   async showAdded(id, visited) {
-    providerSearchQuery = document.getElementById("provider-search").value = "";
+    clearSearch();
     await loadStatus();
     selectProviderView(viewTabs[visited ? 0 : 1]);
     const group = navigation.sites.find(site => site.id === id)?.group;
@@ -640,11 +655,12 @@ viewTabs.forEach((tab, index) => {
     selectProviderView(visibleTabs[nextIndex]);
   });
 });
-document.getElementById("provider-search").addEventListener("input", (event) => {
-  providerSearchQuery = event.target.value;
+const clearSearch = bindProviderSearch(document.getElementById("provider-search"), value => {
+  providerSearchQuery = value;
   render();
   document.getElementById("provider-list").scrollTop = 0;
 });
+
 document.getElementById("add-current-page").addEventListener("click", addCurrentPage);
 document.getElementById("open-all").addEventListener("click", () => {
   configs.forEach((config) => chrome.tabs.create({ url: config.targetUrl, active: false }));

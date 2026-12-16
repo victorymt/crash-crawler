@@ -22,6 +22,81 @@ async function waitFor(check, timeoutMs = 2000) {
   }
 }
 
+test("alarms skip login and cooling sites across worker restarts, visits and manual retries restore them", async t => {
+  const { DEFAULT_PROVIDER_CONFIGS } = await import("../extension/src/shared/config.js");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00Z") });
+  const period = 30 * 60_000;
+  const site = id => ({
+    id, name: id, type: "page", enabled: true, refreshOnVisit: id !== "manual",
+    targetUrl: `https://${id}.test/dashboard`,
+    parserRules: { loginHints: ["请先登录"], balances: [{ label: "余额", pattern: "余额：(\\d+)", valueGroup: 1 }] }
+  });
+  const store = {
+    providerConfigs: [
+      ...DEFAULT_PROVIDER_CONFIGS.map(config => ({ ...config, enabled: false })),
+      ...["login", "manual", "offline", "healthy"].map(site)
+    ],
+    providerSnapshots: { login: { id: "login", status: "ok", balances: [{ value: "12" }] } }
+  };
+  const original = globalThis.chrome;
+  t.after(() => { globalThis.chrome = original; });
+  let alarm, onMessage;
+  globalThis.chrome = {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { onMessage = fn; } }
+    },
+    alarms: { onAlarm: { addListener(fn) { alarm = fn; } } },
+    storage: { local: storageArea(store), session: storageArea(store) }
+  };
+  const calls = [];
+  const loggedOut = new Set(["login", "manual"]);
+  let offline = true;
+  t.mock.method(globalThis, "fetch", async url => {
+    const id = new URL(url).hostname.split(".")[0];
+    calls.push(id);
+    if (id === "offline" && offline) throw new Error("Failed to fetch");
+    return new Response(loggedOut.has(id) ? "请先登录" : "余额：18");
+  });
+  const send = (type, id) => new Promise(resolve => onMessage(
+    { type, providerId: id }, { tab: { url: site(id).targetUrl } }, resolve
+  ));
+  const tick = async () => {
+    t.mock.timers.tick(period);
+    calls.length = 0;
+    await alarm({ name: "providers:autoRefresh", scheduledTime: Date.now() });
+    return calls.slice().sort();
+  };
+  await import("../extension/src/background/service_worker.js?retry-start");
+  assert.deepEqual(await tick(), ["healthy", "login", "manual", "offline"]);
+  const paused = store.providerSnapshots.login;
+  assert.equal(paused.status, "needs_login");
+  assert.equal(paused.balances[0].value, "12");
+  assert.equal(store.providerSnapshots.offline.errorCode, "NETWORK_ERROR");
+
+  await import("../extension/src/background/service_worker.js?retry-resume");
+  assert.deepEqual(await tick(), ["healthy"]);
+  assert.deepEqual(store.providerSnapshots.login, paused);
+  assert.deepEqual(Object.keys(store.providerRefreshRun.providers), ["healthy"]);
+  loggedOut.clear();
+  assert.deepEqual((await send("provider:pageObserved", "manual")).providers, []);
+  const visit = await send("provider:pageObserved", "login");
+  assert.equal(visit.providers[0].status, "ok");
+  assert.equal(visit.providers[0].balances[0].value, "18.00");
+  assert.equal(store.providerSnapshots.login.autoRetry, undefined);
+  assert.deepEqual(await tick(), ["healthy", "login", "offline"]);
+  assert.equal((await send("providers:refresh", "manual")).provider.status, "ok");
+  assert.deepEqual(await tick(), ["healthy", "login", "manual"]);
+  assert.equal(store.providerSnapshots.offline.autoRetry.failures, 2);
+  offline = false;
+  const retry = await send("providers:refreshFailed", "offline");
+  assert.deepEqual(retry.providers.map(item => item.id), ["offline"]);
+  assert.equal(store.providerSnapshots.offline.autoRetry, undefined);
+  assert.deepEqual(await tick(), ["healthy", "login", "manual", "offline"]);
+  store.extensionSettings.autoRefreshMinutes = 0;
+  assert.deepEqual(await tick(), []);
+});
+
 test("service worker resumes an interrupted auto refresh and records completion", async () => {
   const originalChrome = globalThis.chrome;
   const originalFetch = globalThis.fetch;
