@@ -32,7 +32,8 @@
         <button id="refresh-all" class="primary">刷新全部</button>
         <button id="retry-failed" hidden>重试失败</button>
         <button id="cancel-refresh" class="danger" hidden>取消刷新</button>
-        <button id="open-all">打开全部</button>
+        <button id="open-all" title="跳过已识别的同源标签页">打开全部</button>
+        <button id="open-login" hidden>打开待登录</button>
       </div>
       <div class="overview-strip" role="group" aria-label="按检查状态筛选">
         <button data-health="all" aria-pressed="true">全部 <strong>0</strong></button>
@@ -55,8 +56,9 @@
       <label class="provider-search-field">
         <span class="search-icon" aria-hidden="true"></span>
         <span class="visually-hidden">搜索站点、域名、分组或备注，支持拼音和首字母</span>
-        <input id="provider-search" type="search" placeholder="搜索站点，支持拼音和首字母" autocomplete="off" spellcheck="false">
+        <input id="provider-search" type="search" autofocus aria-controls="provider-list" placeholder="搜索站点、拼音或首字母 · ↑↓ 选择，Enter 打开" autocomplete="off" spellcheck="false">
       </label>
+      <button id="compact" type="button" aria-pressed="false" hidden>紧凑列表</button>
       <small id="provider-search-meta" class="provider-search-meta" aria-live="polite"></small>
     </div>
     <section id="favorites" aria-label="常用站点" hidden>

@@ -357,6 +357,7 @@ test("storage batch import is atomic and delete removes the matching snapshot", 
   };
   const { deleteProviderConfig, importProviderConfigs } = await import(`../extension/src/shared/storage.js?batch=${Date.now()}`);
   const valid = (id) => ({ id, name: id, type: "page", targetUrl: `https://${id}.test` });
+  store.providerConfigs = [valid("kept"), valid("removed")];
 
   const imported = await importProviderConfigs([valid("kept"), valid("removed")]);
   assert.deepEqual(imported.map((item) => item.id), ["kept", "removed"]);

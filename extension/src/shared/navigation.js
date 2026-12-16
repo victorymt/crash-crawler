@@ -113,6 +113,16 @@ export function changeNavigation(state, configs, change) {
   return id;
 }
 
+export function openOrigins(tabs, incognito = false) {
+  const origins = new Set();
+  for (const tab of tabs) {
+    if (tab.id == null || Boolean(tab.incognito) !== incognito) continue;
+    const origin = visitOrigin(tab.pendingUrl || tab.url);
+    if (origin) origins.add(origin);
+  }
+  return origins;
+}
+
 export function matchingTab(site, tabs, currentWindowId) {
   const origin = visitOrigin(site.targetUrl);
   if (!origin) return null;

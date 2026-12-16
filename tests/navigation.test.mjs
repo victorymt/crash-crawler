@@ -229,3 +229,24 @@ test("retry skips providers that recovered after the previous batch", async t =>
   assert.equal((await send("providers:refreshFailed")).started, false);
   assert.equal(store.providerSnapshots.deepseek.status, "ok");
 });
+
+test("bulk open respects login status, duplicate origins, pending URLs and private windows", async t => {
+  const { store, send, tabs, actions } = setup(t);
+  const addSite = (id, host, status) => {
+    store.providerConfigs.push({ id, name: id, type: "page", targetUrl: `https://${host}.test/${id}` });
+    store.providerSnapshots[id] = { id, status };
+  };
+  addSite("first", "one", "needs_login");
+  addSite("second", "one", "needs_login");
+  addSite("third", "three", "ok");
+  addSite("fourth", "four", "ok");
+  tabs.push({ id: 1, url: "https://platform.deepseek.com/login" },
+    { id: 2, url: "https://one.test/", pendingUrl: "https://three.test/home" },
+    { id: 3, incognito: true, url: "https://four.test/home" });
+  await import("../extension/src/background/service_worker.js?bulk-open");
+  assert.deepEqual(await send("navigation:openProviders", { loginOnly: true }), { ok: true, opened: 1, skipped: 2, failed: 0 });
+  assert.deepEqual(actions, [["create", "https://one.test/first", false]]);
+  tabs.push({ id: 4, url: "https://one.test/first" });
+  assert.deepEqual(await send("navigation:openProviders"), { ok: true, opened: 1, skipped: 4, failed: 0 });
+  assert.deepEqual(actions.at(-1), ["create", "https://four.test/fourth", false]);
+});

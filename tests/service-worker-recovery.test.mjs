@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DEFAULT_PROVIDER_CONFIGS } from "../extension/src/shared/config.js";
 
 function storageArea(store) {
   return {
@@ -23,7 +24,6 @@ async function waitFor(check, timeoutMs = 2000) {
 }
 
 test("alarms skip login and cooling sites across worker restarts, visits and manual retries restore them", async t => {
-  const { DEFAULT_PROVIDER_CONFIGS } = await import("../extension/src/shared/config.js");
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00Z") });
   const period = 30 * 60_000;
   const site = id => ({
@@ -100,7 +100,6 @@ test("alarms skip login and cooling sites across worker restarts, visits and man
 test("service worker resumes an interrupted auto refresh and records completion", async () => {
   const originalChrome = globalThis.chrome;
   const originalFetch = globalThis.fetch;
-  const { DEFAULT_PROVIDER_CONFIGS } = await import("../extension/src/shared/config.js");
   const now = new Date().toISOString();
   const store = {
     providerConfigs: DEFAULT_PROVIDER_CONFIGS.map((config) => ({
@@ -172,4 +171,106 @@ test("service worker resumes an interrupted auto refresh and records completion"
     globalThis.chrome = originalChrome;
     globalThis.fetch = originalFetch;
   }
+});
+
+function pageWorker(t, run) {
+  const providers = ["first", "second", "third"].map(id => ({
+    id, name: id, type: "page", enabled: true, targetUrl: `https://${id}.test/dashboard`,
+    parserRules: { balances: [{ label: "余额", pattern: "余额：(\\d+)", valueGroup: 1 }] }
+  }));
+  const store = {
+    providerConfigs: [...DEFAULT_PROVIDER_CONFIGS.map(item => ({ ...item, enabled: false })), ...providers],
+    providerRefreshRun: run,
+    providerSnapshots: { third: { id: "third", status: "ok", balances: [{ value: "12" }] } }
+  };
+  const original = globalThis.chrome;
+  t.after(() => { globalThis.chrome = original; });
+  let handler;
+  globalThis.chrome = {
+    runtime: { onInstalled: { addListener() {} }, onMessage: { addListener(fn) { handler = fn; } } },
+    storage: { local: storageArea(store), session: storageArea(store) }
+  };
+  const send = (type, fields = {}) => new Promise(resolve => handler({ type, ...fields }, {}, resolve));
+  return { store, send, providers };
+}
+
+test("cancelling a real worker batch leaves the queued site's previous balance intact", async t => {
+  const { store, send } = pageWorker(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).hostname);
+    await gate;
+    return new Response("余额：18");
+  });
+  await import("../extension/src/background/service_worker.js?cancel-queue");
+  const pending = send("providers:refreshAll");
+  await waitFor(() => calls.length === 2);
+  assert.equal((await send("providers:cancelRefresh")).cancelled, true);
+  release();
+  const result = await pending;
+  assert.equal(result.cancelled, true);
+  assert.deepEqual(result.providers.map(item => item.id), ["first", "second"]);
+  assert.equal(store.providerRefreshRun.providers.third.state, "cancelled");
+  assert.equal(store.providerSnapshots.third.status, "ok");
+  assert.equal(store.providerSnapshots.third.balances[0].value, "12");
+});
+
+test("restarting a manual retry restricts the run to its original pending sites", async t => {
+  const { store } = pageWorker(t, {
+    state: "running", runId: "retry", trigger: "manual-retry", tabPolicy: "allow-hidden-tabs",
+    startedAt: new Date().toISOString(), providers: { second: { state: "running" }, third: { state: "complete" } }
+  });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).hostname);
+    return new Response("余额：18");
+  });
+  await import("../extension/src/background/service_worker.js?resume-retry");
+  await waitFor(() => store.providerRefreshRun.state === "complete");
+  assert.deepEqual(calls, ["second.test"]);
+  assert.equal(store.providerRefreshRun.runId, "retry");
+});
+
+test("changing a URL clears the old balance and rejects late results for the old site", async t => {
+  const { send, providers, store } = pageWorker(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    await gate;
+    return new Response("余额：18");
+  });
+  await import("../extension/src/background/service_worker.js?change-url");
+  const pending = send("providers:refresh", { providerId: "third" });
+  await waitFor(() => fetch.mock.callCount() > 0);
+  const saved = await send("config:saveProvider", { provider: { ...providers[2], targetUrl: "https://new.test" } });
+  release();
+  assert.equal(saved.ok, true);
+  assert.equal((await pending).ok, false);
+  assert.equal(store.providerSnapshots.third, undefined);
+  assert.equal((await send("providers:list")).providers.find(item => item.id === "third").status, "idle");
+});
+
+test("replace removes missing and changed sources but preserves renamed sites", async t => {
+  const { send, providers, store } = pageWorker(t);
+  store.providerSnapshots.first = { id: "first", status: "ok" };
+  store.providerSnapshots.second = { id: "second", status: "ok" };
+  await import("../extension/src/background/service_worker.js?replace-snapshots");
+  const result = await send("config:importProviders", {
+    mode: "replace",
+    providers: [{ ...providers[1], targetUrl: "https://changed.test" }, { ...providers[2], name: "Renamed" }]
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(Object.keys(store.providerSnapshots), ["third"]);
+  assert.equal(store.providerSnapshots.third.balances[0].value, "12");
+});
+
+test("legacy snapshots use the configured link instead of a redirect URL to identify their site", async t => {
+  const { send, providers, store } = pageWorker(t);
+  store.providerSnapshots.first = { id: "first", type: "page", status: "ok", url: "https://old.test", links: [{ url: "https://old.test" }] };
+  store.providerSnapshots.second = { id: "second", type: "page", status: "ok", url: "https://second.test/redirect", links: [{ url: providers[1].targetUrl }] };
+  store.providerSnapshots.third.type = "sub2api";
+  await import("../extension/src/background/service_worker.js?legacy-links");
+  assert.deepEqual((await send("providers:list")).providers.map(item => item.status), ["idle", "ok", "idle"]);
 });

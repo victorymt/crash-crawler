@@ -1,5 +1,5 @@
 import { groupProviderConfigs } from "../shared/provider_groups.js";
-import { autoRefreshPlan, snapshotHealth, snapshotNeedsRetry } from "../shared/snapshots.js";
+import { autoRefreshPlan, snapshotForConfig, snapshotHealth, snapshotNeedsRetry } from "../shared/snapshots.js";
 import { bindProviderSearch, filterProvidersBySearch, providerSearchTerms } from "../shared/provider_search.js";
 import { normalizeRecentVisits, recentProviderConfigs } from "../shared/recent_visits.js";
 import { visitPeriod } from "../shared/navigation.js";
@@ -7,6 +7,7 @@ import { createNavigation, popupNavigation } from "./navigation.js";
 
 let configs = [];
 let snapshots = [];
+let selectedId = "";
 let activeOperation = false;
 let providersLoaded = false;
 let providersLoadError = "";
@@ -241,8 +242,7 @@ function refreshHint(config, snapshot) {
   return "";
 }
 
-function providerCardHtml(config) {
-  const snapshot = snapshots.find((item) => item.id === config.id) || {};
+function providerCardHtml(config, snapshot = {}) {
   const health = snapshotHealth(snapshot);
   const healthy = health.group === "ok";
   const avatar = String(config.name || "P").trim().slice(0, 1).toUpperCase() || "P";
@@ -260,7 +260,19 @@ function providerCardHtml(config) {
       : "请打开站点登录，再点击「重新检查」。",
     visit: "请先打开站点，保持页面可见后重新检查。"
   }[health.group] || (snapshot.errorCode === "PERMISSION_REQUIRED" ? "请在扩展设置中允许访问此站点。" : snapshot.error);
-  return `<article class="provider-card">
+  if (compact) {
+    const values = (balances.length ? balances : usage).map(item =>
+      [item.label, item.value, item.currency].filter(value => value != null && value !== "").join(" ")).join(" · ");
+    const summary = values ? `${healthy ? "" : "上次成功 · "}${values}` : guidance || "暂无数据";
+    return `<article class="balance-row" data-card="${escapeHtml(config.id)}">
+      <button class="balance-name" data-open="${escapeHtml(config.id)}" title="打开 ${escapeHtml(config.name)}">${escapeHtml(config.name)}</button>
+      <span class="status ${health.group}" title="${escapeHtml(guidance || hint)}">${escapeHtml(health.label)}</span>
+      <span class="balance-summary" title="${escapeHtml(summary)}">${escapeHtml(summary)}</span>
+      <time title="上次成功 ${checkTime(snapshot.updatedAt)}">${checkTime(snapshot.checkedAt)}</time>
+      <button data-refresh-provider="${escapeHtml(config.id)}" aria-label="刷新 ${escapeHtml(config.name)}">刷新</button>
+    </article>`;
+  }
+  return `<article class="provider-card" data-card="${escapeHtml(config.id)}">
       <div class="card-head">
         <div class="provider-identity">
           <span class="provider-avatar" aria-hidden="true">${escapeHtml(avatar)}</span>
@@ -314,6 +326,7 @@ function updateOverview() {
     const key = groups.get(config.id) || "idle";
     counts[key] = (counts[key] || 0) + 1;
   }
+  document.getElementById("open-login").hidden = !counts.login;
   document.querySelectorAll("[data-health]").forEach(button => {
     button.setAttribute("aria-pressed", String(healthFilter === button.dataset.health));
     button.querySelector("strong").textContent = counts[button.dataset.health] || 0;
@@ -330,6 +343,8 @@ function render() {
   const root = document.getElementById("provider-list");
   const searching = providerSearchTerms(providerSearchQuery).length > 0;
   const balance = providerView === "balance";
+  compactButton.hidden = !balance;
+  compactButton.setAttribute("aria-pressed", String(compact));
   const mode = document.getElementById("navigation-only");
   mode.disabled = !providersLoaded || navigation.legacy;
   document.getElementById("worker-notice").hidden = !providersLoaded || !navigation.legacy;
@@ -356,7 +371,8 @@ function render() {
       : searching || (balance && healthFilter !== "all") ? "没有匹配的站点" : balance ? "暂无监控站点" : "点击「收藏站点」添加你的第一个站点";
     root.innerHTML = `<div class="empty">${escapeHtml(text)}</div>`;
   } else if (balance) {
-    root.innerHTML = `<div class="provider-grid">${visibleConfigs.map(providerCardHtml).join("")}</div>`;
+    const byId = new Map(snapshots.map(item => [item.id, item]));
+    root.innerHTML = `<div class="${compact ? "balance-list" : "provider-grid"}">${visibleConfigs.map(config => providerCardHtml(config, byId.get(config.id))).join("")}</div>`;
   } else if (providerView === "recent") {
     const sections = new Map();
     for (const site of visibleConfigs) {
@@ -379,34 +395,68 @@ function render() {
       </section>`;
     }).join("");
   }
-  document.getElementById("provider-search-meta").textContent = searching || (balance && healthFilter !== "all")
+  resultCount = searching || (balance && healthFilter !== "all")
     ? `${visibleConfigs.length} / ${viewConfigs.length} 个站点`
     : `${balance ? configs.length : sites.length} 个站点`;
-  root.querySelectorAll("[data-toggle-provider-group]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const groupName = button.dataset.toggleProviderGroup;
-      const collapsed = !collapsedGroups.has(groupName);
-      if (collapsed) collapsedGroups.add(groupName);
-      else collapsedGroups.delete(groupName);
-      button.closest("[data-provider-group]").classList.toggle("collapsed", collapsed);
-      button.setAttribute("aria-expanded", String(!collapsed));
-      button.querySelector(".group-chevron").textContent = collapsed ? "▸" : "▾";
-    });
-  });
-  root.querySelectorAll("[data-refresh-provider]").forEach((button) => {
-    button.addEventListener("click", () => refreshProvider(button.dataset.refreshProvider));
-  });
-  root.querySelectorAll("[data-copy]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const config = configs.find((item) => item.id === button.dataset.copy);
+  searchMeta.textContent = resultCount;
+  applyBars(root);
+  setControlsDisabled(activeOperation);
+  if (selectedId) restoreSelection();
+}
+
+function applyBars(root) {
+  root.querySelectorAll("[data-percent]").forEach(node => { node.style.width = `${node.dataset.percent}%`; });
+}
+
+const search = document.getElementById("provider-search");
+const list = document.getElementById("provider-list");
+const compactButton = document.getElementById("compact");
+const searchMeta = document.getElementById("provider-search-meta");
+let resultCount = "";
+let statusVersion = 0;
+let compact = localStorage.getItem("compactBalances") === "true";
+
+list.addEventListener("click", async event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.hasAttribute("data-toggle-provider-group")) {
+    const groupName = button.dataset.toggleProviderGroup;
+    const collapsed = !collapsedGroups.has(groupName);
+    if (collapsed) collapsedGroups.add(groupName);
+    else collapsedGroups.delete(groupName);
+    button.closest("[data-provider-group]").classList.toggle("collapsed", collapsed);
+    button.setAttribute("aria-expanded", String(!collapsed));
+    button.querySelector(".group-chevron").textContent = collapsed ? "▸" : "▾";
+  } else if (button.dataset.refreshProvider) {
+    await refreshProvider(button.dataset.refreshProvider);
+  } else if (button.dataset.copy) {
+    const config = configs.find(item => item.id === button.dataset.copy);
+    try {
       await navigator.clipboard.writeText(config.targetUrl);
       setMessage(`${config.name} URL 已复制`);
-    });
-  });
-  root.querySelectorAll("[data-percent]").forEach((node) => {
-    node.style.width = `${node.dataset.percent}%`;
-  });
-  setControlsDisabled(activeOperation);
+    } catch {
+      setMessage("无法复制站点地址", true);
+    }
+  }
+});
+
+function updateCards(changed) {
+  if (providerView !== "balance" || !changed.length) return;
+  if (healthFilter !== "all") return render();
+  updateOverview();
+  const byId = new Map(changed.map(item => [item.id, item]));
+  const configsById = new Map(configs.map(item => [item.id, item]));
+  for (const card of list.querySelectorAll("[data-card]")) {
+    const id = card.dataset.card;
+    if (!byId.has(id)) continue;
+    const template = document.createElement("template");
+    template.innerHTML = providerCardHtml(configsById.get(id), byId.get(id));
+    const replacement = template.content.firstElementChild;
+    applyBars(replacement);
+    replacement.querySelector("[data-refresh-provider]").disabled = activeOperation;
+    card.replaceWith(replacement);
+  }
+  if (selectedId) restoreSelection();
 }
 
 function autoRefreshHint(settings) {
@@ -427,7 +477,9 @@ function autoRefreshHint(settings) {
 }
 
 async function loadStatus() {
+  const version = ++statusVersion;
   const data = await sendMessage({ type: "providers:list" });
+  if (version !== statusVersion) return;
   navigation = popupNavigation(data);
   configs = Array.isArray(data.configs) ? data.configs : [];
   snapshots = Array.isArray(data.providers) ? data.providers : [];
@@ -475,6 +527,9 @@ async function addCurrentPage() {
 
 if (chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "session" && !document.getElementById("cancel-refresh").hidden && changes.providerRefreshRun?.newValue?.state === "running") {
+      showRefreshProgress(changes.providerRefreshRun.newValue);
+    }
     if (area !== "local") return;
     if (changes.providerConfigs || changes.siteNavigation) {
       loadStatus().catch((error) => nav.notify(error.message, true));
@@ -487,15 +542,16 @@ if (chrome.storage?.onChanged) {
     if (!changes.providerSnapshots || !configs.length) return;
     const next = changes.providerSnapshots.newValue || {};
     const changed = [];
+    const old = new Map(snapshots.map(item => [item.id, item]));
     snapshots = configs.map(config => {
-      const snapshot = next[config.id] || { id: config.id, name: config.name, status: "idle" };
-      const previous = snapshots.find(item => item.id === config.id);
+      const snapshot = snapshotForConfig(config, next[config.id]) || { id: config.id, name: config.name, status: "idle" };
+      const previous = old.get(config.id);
       if (["checkedAt", "updatedAt", "status", "error", "errorCode"].some(field => previous?.[field] !== snapshot[field])) {
         changed.push(snapshot);
       }
       return snapshot;
     });
-    if (providerView === "balance") render();
+    updateCards(changed);
     if (!activeOperation) {
       setRetryVisible(hasFailedSnapshots());
       if (changed.length) showCheckResult(changed);
@@ -522,9 +578,9 @@ async function refreshProviderInternal(providerId) {
   setMessage(`正在刷新 ${config.name}`);
   try {
     const data = await sendMessage({ type: "providers:refresh", providerId });
-    snapshots = snapshots.filter((item) => item.id !== providerId);
-    snapshots.push(data.provider);
-    render();
+    if (!configs.includes(config)) return;
+    snapshots = snapshots.map(item => item.id === providerId ? data.provider : item);
+    updateCards([data.provider]);
     showCheckResult([data.provider]);
   } catch (error) {
     await loadStatus();
@@ -541,12 +597,8 @@ async function refreshAll() {
   setMessage("正在并行刷新所有 provider...");
   try {
     const data = await sendMessage({ type: "providers:refreshAll" });
-    const updatedSnapshots = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
-    for (const snapshot of data.providers || []) updatedSnapshots.set(snapshot.id, snapshot);
-    snapshots = configs
-      .map((config) => updatedSnapshots.get(config.id))
-      .filter(Boolean);
-    render();
+    // A site may have been edited since its result was collected.
+    await loadStatus();
     showCheckResult(data.providers || [], data.cancelled);
   } catch (error) {
     await loadStatus();
@@ -572,11 +624,8 @@ async function retryFailed() {
       setMessage("当前没有可重试的失败 provider");
       return;
     }
-    const updatedSnapshots = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
-    for (const snapshot of data.providers || []) updatedSnapshots.set(snapshot.id, snapshot);
-    snapshots = configs.map((config) => updatedSnapshots.get(config.id)).filter(Boolean);
-    render();
-    setRetryVisible(hasFailedSnapshots());
+    // A site may have been edited since its result was collected.
+    await loadStatus();
     showCheckResult(data.providers || [], data.cancelled);
   } catch (error) {
     await loadStatus();
@@ -628,6 +677,7 @@ const nav = createNavigation({
 document.getElementById("add-bookmark").addEventListener("click", () => nav.add(currentPage));
 const viewTabs = [...document.querySelectorAll("[data-provider-view]")];
 function selectProviderView(tab) {
+  selectedId = "";
   providerView = tab.dataset.providerView;
   nav.notify("");
   viewTabs.forEach((item) => {
@@ -655,16 +705,76 @@ viewTabs.forEach((tab, index) => {
     selectProviderView(visibleTabs[nextIndex]);
   });
 });
-const clearSearch = bindProviderSearch(document.getElementById("provider-search"), value => {
+const clearSearch = bindProviderSearch(search, value => {
+  selectedId = "";
   providerSearchQuery = value;
   render();
   document.getElementById("provider-list").scrollTop = 0;
 });
 
 document.getElementById("add-current-page").addEventListener("click", addCurrentPage);
-document.getElementById("open-all").addEventListener("click", () => {
-  configs.forEach((config) => chrome.tabs.create({ url: config.targetUrl, active: false }));
+function resultButtons() {
+  return [...list.querySelectorAll("[data-open]")].filter(button => !button.closest(".collapsed"));
+}
+
+function restoreSelection() {
+  const buttons = resultButtons();
+  selectResult(buttons, buttons.findIndex(button => button.dataset.open === selectedId));
+}
+
+function selectResult(buttons = [], index = -1) {
+  const button = buttons[index];
+  list.querySelector(".key-selected")?.classList.remove("key-selected");
+  selectedId = button?.dataset.open || "";
+  button?.classList.add("key-selected");
+  searchMeta.textContent = button
+    ? `${index + 1} / ${buttons.length} · ${navigation.sites.find(site => site.id === selectedId)?.name || ""}`
+    : resultCount;
+}
+
+search.addEventListener("blur", () => selectResult());
+search.addEventListener("keydown", event => {
+  if (event.isComposing || event.keyCode === 229 || event.altKey) return;
+  if (event.key === "Escape" && (search.value || selectedId)) {
+    event.preventDefault();
+    selectResult();
+    clearSearch();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
+  const buttons = resultButtons();
+  if (!buttons.length) return;
+  event.preventDefault();
+  const index = buttons.findIndex(button => button.dataset.open === selectedId);
+  if (event.key === "Enter") {
+    if (!event.repeat) nav.activate(buttons[Math.max(0, index)].dataset.open, event.ctrlKey || event.metaKey);
+    return;
+  }
+  const next = event.key === "ArrowDown" ? (index + 1) % buttons.length : (index <= 0 ? buttons.length : index) - 1;
+  selectResult(buttons, next);
+  buttons[next].scrollIntoView({ block: "nearest" });
 });
+
+compactButton.addEventListener("click", () => {
+  compact = !compact;
+  localStorage.setItem("compactBalances", String(compact));
+  render();
+});
+
+const bulkButtons = [document.getElementById("open-all"), document.getElementById("open-login")];
+for (const button of bulkButtons) {
+  button.addEventListener("click", async () => {
+    bulkButtons.forEach(item => { item.disabled = true; });
+    try {
+      const { opened, skipped, failed } = await sendMessage({ type: "navigation:openProviders", loginOnly: button.id === "open-login" });
+      setMessage(`已打开 ${opened} 个站点，跳过 ${skipped} 个已打开或重复的站点${failed ? `，${failed} 个打开失败` : ""}`, Boolean(failed));
+    } catch (error) {
+      setMessage(error.message, true);
+    } finally {
+      bulkButtons.forEach(item => { item.disabled = false; });
+    }
+  });
+}
 document.getElementById("channels").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("src/channels/channels.html") });
 });

@@ -1,4 +1,4 @@
-import { matchingTab, navigationSites, navigationState, siteUrl, visitPeriod } from "../shared/navigation.js";
+import { matchingTab, navigationSites, navigationState, openOrigins, siteUrl, visitPeriod } from "../shared/navigation.js";
 import { visitOrigin } from "../shared/recent_visits.js";
 
 const byId = id => document.getElementById(id);
@@ -31,6 +31,8 @@ export function createNavigation({ sendMessage, escapeHtml, render, showAdded })
   let navigation = popupNavigation();
   let current = null;
   let tabs = [];
+  let origins = new Set();
+  let readVersion = 0;
   let editing = null;
   let dragId = "";
   const editor = byId("site-editor");
@@ -53,14 +55,30 @@ export function createNavigation({ sendMessage, escapeHtml, render, showAdded })
   function onError(error) { notify(error.message, true); }
 
   async function readTabs() {
+    const version = ++readVersion;
     const window = await chrome.windows.getCurrent();
+    const next = window.incognito ? [] : await chrome.tabs.query({});
+    if (version !== readVersion) return;
     current = window;
-    tabs = window.incognito ? [] : await chrome.tabs.query({});
-    render();
+    tabs = next;
+    const previous = origins;
+    origins = openOrigins(tabs);
+    if (navigation.sites.some(site => {
+      const origin = visitOrigin(site.targetUrl);
+      return origins.has(origin) !== previous.has(origin);
+    })) render();
   }
-  chrome.tabs.onRemoved.addListener(() => readTabs().catch(onError));
+  let pendingRead;
+  function scheduleRead() {
+    if (pendingRead != null) return;
+    pendingRead = setTimeout(() => {
+      pendingRead = null;
+      readTabs().catch(onError);
+    }, 80);
+  }
+  chrome.tabs.onRemoved.addListener(scheduleRead);
   chrome.tabs.onUpdated.addListener((id, info) => {
-    if (info.url || info.status === "complete") readTabs().catch(onError);
+    if (info.url || info.status === "complete") scheduleRead();
   });
 
   function icon(site) {
@@ -78,8 +96,8 @@ export function createNavigation({ sendMessage, escapeHtml, render, showAdded })
     const name = escapeHtml(site.name);
     const pinned = navigation.pinned.includes(site.id);
     const time = visits[site.id];
-    const tab = matchingTab(site, tabs, current?.id);
-    const host = new URL(site.targetUrl).host;
+    const { origin, host } = new URL(site.targetUrl);
+    const tab = origins.has(origin);
     const subtitle = [host, !navigation.navigationOnly && navigation.paused.includes(site.id) ? "仅导航" : "", site.note].filter(Boolean).join("  ·  ");
     const action = tab ? "切换到已打开的标签页" : "打开";
     return `<div class="site-row">
@@ -195,16 +213,17 @@ export function createNavigation({ sendMessage, escapeHtml, render, showAdded })
     event.target.textContent = "确认删除";
   });
 
+  function activate(id, background) {
+    openSite(id, background).then(() => {
+      if (!background && !document.body.classList.contains("tab-view")) window.close();
+    }).catch(onError);
+  }
+
   document.querySelector("main").addEventListener("click", event => {
     const button = event.target.closest("button");
     if (!button) return;
     const { open, pin, edit: id } = button.dataset;
-    if (open) {
-      const background = event.ctrlKey || event.metaKey;
-      openSite(open, background).then(() => {
-        if (!background && !document.body.classList.contains("tab-view")) window.close();
-      }).catch(onError);
-    }
+    if (open) activate(open, event.ctrlKey || event.metaKey);
     if (pin) change({ action: "pin", id: pin, pinned: !navigation.pinned.includes(pin) }).catch(onError);
     if (id) edit(siteById(id));
   });
@@ -216,7 +235,7 @@ export function createNavigation({ sendMessage, escapeHtml, render, showAdded })
   });
 
   return {
-    readTabs, row, updatePins, notify,
+    readTabs, row, updatePins, notify, activate,
     add(page) { edit(null, page); },
     update(state, recent) {
       navigation = state;

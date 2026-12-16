@@ -1,6 +1,6 @@
 import { linksForConfig, normalizeProviderConfig } from "../shared/config.js";
 import { summarizeChannelRefresh } from "../shared/channels.js";
-import { autoRefreshPlan, badgeFromSnapshots, blankSnapshot, errorSnapshot, preservePreviousChannels, snapshotNeedsRetry } from "../shared/snapshots.js";
+import { autoRefreshPlan, badgeFromSnapshots, blankSnapshot, errorSnapshot, preservePreviousChannels, snapshotForConfig, snapshotHealth, snapshotNeedsRetry } from "../shared/snapshots.js";
 import {
   exportProviderConfig,
   deleteProviderConfig,
@@ -22,6 +22,7 @@ import {
   saveProviderConfig,
   saveProviderConfigs,
   saveCurrentProviderSnapshot,
+  sameCollectionSource,
   setSecret
 } from "../shared/storage.js";
 import {
@@ -36,7 +37,7 @@ import { recoverRefreshRun, runRefreshBatch } from "./refresh_runner.js";
 import { configsForObservedUrl, createVisitScheduler, syncVisitObserver as registerVisitObserver } from "./visit_observer.js";
 import { createMessageCommandHandlers } from "./message_commands.js";
 import { monitoredProviders, navigationSites } from "../shared/navigation.js";
-import { openSite } from "./navigation.js";
+import { openMissingSites, openSite } from "./navigation.js";
 import { registerRecentVisitListeners } from "./recent_visits.js";
 
 export const AUTO_REFRESH_ALARM = "providers:autoRefresh";
@@ -71,12 +72,15 @@ async function updateActionBadge(snapshots, { visible = true } = {}) {
   }
 }
 
+async function snapshotsFor(configs) {
+  if (!configs.length) return {};
+  const snapshots = await getSnapshots();
+  return Object.fromEntries(configs.map(config => [config.id, snapshotForConfig(config, snapshots[config.id])]));
+}
+
 async function syncBadgeFromStorage() {
-  const [configs, snapshots, settings] = await Promise.all([
-    getMonitoredConfigs(),
-    getSnapshots(),
-    getExtensionSettings()
-  ]);
+  const [configs, settings] = await Promise.all([getMonitoredConfigs(), getExtensionSettings()]);
+  const snapshots = await snapshotsFor(configs);
   const list = configs.map((config) => snapshots[config.id] || blankSnapshot(config));
   await updateActionBadge(list, { visible: settings.showActionBadge !== false });
 }
@@ -85,9 +89,9 @@ async function listProviders() {
   const all = await getProviderConfigs();
   const navigation = await getNavigation(all);
   const configs = monitoredProviders(all, navigation);
-  const snapshots = await getSnapshots();
-  const settings = await getExtensionSettings();
-  const recentVisits = await getRecentVisits();
+  const [snapshots, settings, recentVisits] = await Promise.all([
+    snapshotsFor(configs), getExtensionSettings(), getRecentVisits()
+  ]);
   const providers = configs.map((config) => snapshots[config.id] || blankSnapshot(config));
   return {
     providers, configs, settings, recentVisits, navigation,
@@ -116,7 +120,8 @@ async function collectOneExclusive(config, previousSnapshot, context = {}) {
   const existing = providerRefreshes.get(config.id);
   const capability = contextCapability(context);
   if (existing) {
-    if (existing.capability >= capability) return existing.promise;
+    if (existing.capability >= capability && sameCollectionSource(existing.config, config)
+      && existing.cancelSignal === context.cancelSignal) return existing.promise;
     try {
       await existing.promise;
     } catch {
@@ -127,7 +132,7 @@ async function collectOneExclusive(config, previousSnapshot, context = {}) {
   const refresh = collectOne(config, previousSnapshot, context).finally(() => {
     if (providerRefreshes.get(config.id)?.promise === refresh) providerRefreshes.delete(config.id);
   });
-  providerRefreshes.set(config.id, { promise: refresh, capability });
+  providerRefreshes.set(config.id, { promise: refresh, capability, config, cancelSignal: context.cancelSignal });
   return refresh;
 }
 
@@ -145,13 +150,13 @@ async function refreshProvider(providerId) {
   const configs = await getMonitoredConfigs();
   const config = configs.find((item) => item.id === providerId);
   if (!config) throw new Error(`unknown provider: ${providerId}`);
-  const snapshots = await getSnapshots();
+  const snapshots = await snapshotsFor([config]);
   const snapshot = await collectOneExclusive(config, snapshots[providerId], {
     trigger: "manual",
     tabPolicy: "allow-hidden-tabs"
   });
-  const saved = await saveCurrentProviderSnapshot(snapshot);
-  if (!saved) throw new Error(`provider was deleted while refreshing: ${providerId}`);
+  const saved = await saveCurrentProviderSnapshot(snapshot, config);
+  if (!saved) throw new Error("站点配置或监控状态已改变，已忽略本次结果");
   await syncBadgeFromStorage();
   return saved;
 }
@@ -289,7 +294,7 @@ async function addDetectedProvider(page) {
   }
 
   const snapshot = detectedSnapshotForProvider(detected.snapshot, savedResult.provider);
-  await saveCurrentProviderSnapshot(snapshot);
+  await saveCurrentProviderSnapshot(snapshot, savedResult.provider);
   await syncVisitObserver();
   await syncBadgeFromStorage();
   return { ...savedResult, snapshot, detectedType: detected.type };
@@ -303,12 +308,12 @@ const scheduleVisit = createVisitScheduler(async (id, pageUrl) => {
   const configs = configsForObservedUrl(await getMonitoredConfigs("page-visit"), pageUrl);
   const config = configs.find(item => item.id === id);
   if (!config) return null;
-  const previous = await getSnapshots();
+  const previous = await snapshotsFor(configs);
   const snapshot = await collectOneExclusive(config, previous[id], {
     trigger: "page-visit",
     tabPolicy: "reuse-open-tabs"
   });
-  return saveCurrentProviderSnapshot(snapshot);
+  return saveCurrentProviderSnapshot(snapshot, config);
 });
 
 async function refreshObservedProviders(pageUrl) {
@@ -332,8 +337,8 @@ function observedPageUrl(message, sender) {
 }
 
 async function refreshAllProviders(context = {}) {
-  const monitored = await getMonitoredConfigs(context.trigger);
-  const previous = await getSnapshots();
+  const monitored = await batchConfigs(context);
+  const previous = await snapshotsFor(monitored);
   const now = Date.now();
   const configs = context.trigger !== "auto" ? monitored : monitored.filter(config => {
     const plan = autoRefreshPlan(config, previous[config.id], context.autoRefreshMinutes);
@@ -357,10 +362,16 @@ async function refreshAllProviders(context = {}) {
   }
 }
 
-async function failedProviderConfigs({ channelsOnly = false } = {}) {
-  const allConfigs = await getMonitoredConfigs();
+async function batchConfigs(context) {
+  const configs = await getMonitoredConfigs(context.trigger);
+  return context.resumeIds ? configs.filter(config => context.resumeIds.has(config.id)) : configs;
+}
+
+async function failedProviderConfigs(context, { channelsOnly = false } = {}) {
+  const allConfigs = await batchConfigs(context);
   const configs = channelsOnly ? channelProviderConfigs(allConfigs) : allConfigs;
-  const snapshots = await getSnapshots();
+  if (context.resumeIds) return configs;
+  const snapshots = await snapshotsFor(configs);
   const run = await getRefreshRun();
   const failedIds = new Set(
     Object.entries(run?.providers || {})
@@ -374,9 +385,9 @@ async function failedProviderConfigs({ channelsOnly = false } = {}) {
 }
 
 async function refreshFailedProviders(context = {}) {
-  const configs = await failedProviderConfigs();
-  if (!configs.length) return { providers: [], started: false, cancelled: false };
-  const previous = await getSnapshots();
+  const configs = await failedProviderConfigs(context);
+  if (!configs.length && !context.resumeIds) return { providers: [], started: false, cancelled: false };
+  const previous = await snapshotsFor(configs);
   const controller = new AbortController();
   refreshBatchCancelController = controller;
   try {
@@ -397,11 +408,11 @@ async function refreshFailedProviders(context = {}) {
 }
 
 async function refreshFailedChannelProviders(context = {}) {
-  const configs = await failedProviderConfigs({ channelsOnly: true });
-  if (!configs.length) {
+  const configs = await failedProviderConfigs(context, { channelsOnly: true });
+  if (!configs.length && !context.resumeIds) {
     return { providers: [], summary: summarizeChannelRefresh([]), started: false, cancelled: false };
   }
-  const previous = await getSnapshots();
+  const previous = await snapshotsFor(configs);
   const controller = new AbortController();
   refreshBatchCancelController = controller;
   try {
@@ -427,8 +438,8 @@ async function refreshFailedChannelProviders(context = {}) {
 }
 
 async function refreshChannelProviders(context = {}) {
-  const configs = channelProviderConfigs(await getMonitoredConfigs());
-  const previous = await getSnapshots();
+  const configs = channelProviderConfigs(await batchConfigs(context));
+  const previous = await snapshotsFor(configs);
   const controller = new AbortController();
   refreshBatchCancelController = controller;
   try {
@@ -516,6 +527,7 @@ async function runAutoRefresh(contextInput = null, scheduledTime = Date.now()) {
     const now = Date.now();
     const context = {
       trigger: "auto",
+      resumeIds: contextInput?.resumeIds,
       tabPolicy: contextInput?.tabPolicy ?? settings.autoRefreshTabPolicy,
       autoRefreshMinutes: settings.autoRefreshMinutes,
       // Anchor backoff to the alarm, so time spent collecting doesn't cost
@@ -562,6 +574,12 @@ if (globalThis.chrome?.alarms?.onAlarm) {
 
 const messageHandlers = createMessageCommandHandlers({
   openSite,
+  async openProviders(loginOnly) {
+    const configs = await getMonitoredConfigs();
+    if (!loginOnly) return openMissingSites(configs);
+    const snapshots = await snapshotsFor(configs);
+    return openMissingSites(configs.filter(config => snapshotHealth(snapshots[config.id]).group === "login"));
+  },
   updateNavigation,
   getMonitoredConfigs,
   listProviders,
@@ -610,8 +628,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // A Manifest V3 worker can stop between provider steps. Session-backed progress
 // lets a fresh worker continue a recent run without repeating completed sources.
-recoverRefreshRun((context) => {
+recoverRefreshRun((context, run) => {
+  context.resumeIds = new Set(Object.keys(run.providers || {}));
   if (context.trigger === "auto") return runAutoRefresh(context);
+  if (context.trigger === "manual-retry") return refreshFailedProvidersExclusive(context);
   if (context.trigger === "manual-channels-retry") return refreshFailedChannelProvidersExclusive(context);
   if (context.trigger === "manual-channels") return refreshChannelProvidersExclusive(context);
   return refreshAllProvidersExclusive(context);

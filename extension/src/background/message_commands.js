@@ -36,6 +36,7 @@ export function createMessageCommandHandlers(deps) {
   } = deps;
   return {
     "navigation:open": message => openSite(message.id, message.background === true),
+    "navigation:openProviders": message => deps.openProviders(message.loginOnly === true),
     "navigation:change": async message => {
       const id = await updateNavigation(message.change);
       if (message.change.action === "mode") {

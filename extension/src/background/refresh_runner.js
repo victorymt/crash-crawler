@@ -81,7 +81,7 @@ export async function recoverRefreshRun(resume) {
   const existing = await getRefreshRun();
   if (!existing || existing.state !== "running") return null;
   const context = resumeContextForRefreshRun(existing);
-  if (context) return resume(context);
+  if (context) return resume(context, existing);
 
   await closeRecordedTabs(existing);
   await mutateRefreshRun(existing.runId, (current) => ({
@@ -99,6 +99,10 @@ export async function recoverRefreshRun(resume) {
 async function prepareRun(configs, context) {
   const existing = await getRefreshRun();
   if (canResume(existing, configs, context)) {
+    const retained = new Set(configs.map(config => config.id));
+    for (const id of Object.keys(existing.providers)) {
+      if (!retained.has(id)) await cleanupOrphanTab(existing, id);
+    }
     const providers = Object.fromEntries(configs.map((config) => {
       const previous = providerState(config, existing.providers || {});
       return [config.id, previous.state === "complete" ? previous : {
@@ -193,6 +197,7 @@ export async function runRefreshBatch({
     const context = createCollectionContext({
       ...baseContext,
       isCollectionContext: false,
+      cancelSignal,
       attempts: [],
       runWithResource(resource, work) {
         const guardedWork = () => {
@@ -241,7 +246,7 @@ export async function runRefreshBatch({
       }));
       return;
     }
-    const saved = await saveSnapshot(snapshot);
+    const saved = await saveSnapshot(snapshot, config);
     if (saved) results.set(config.id, saved);
     await updateProvider((state) => ({
       ...state,

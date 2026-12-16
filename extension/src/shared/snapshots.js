@@ -63,6 +63,14 @@ export function recommendationFromBalances(balances, isAvailable = true) {
   return "ok";
 }
 
+// Older installs may have reused an ID. The first link records the configured
+// destination even when collection followed redirects to another page.
+export function snapshotForConfig(config, snapshot) {
+  if (!snapshot || (snapshot.type && snapshot.type !== config.type)) return undefined;
+  const target = snapshot.links?.[0]?.url || snapshot.url;
+  return target && target !== config.targetUrl ? undefined : snapshot;
+}
+
 export function blankSnapshot(config, status = "idle", error = null) {
   return {
     id: config.id,

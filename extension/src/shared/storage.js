@@ -222,13 +222,30 @@ export async function updateNavigation(change) {
   });
 }
 
+// Compare normalized inputs, not the final URL a provider redirected to.
+export function sameCollectionSource(left, right) {
+  return Boolean(left && right) && left.id === right.id && left.type === right.type
+    && left.targetUrl === right.targetUrl && left.mode === right.mode
+    && left.quotaPerUnit === right.quotaPerUnit && left.rechargeRatio === right.rechargeRatio
+    && JSON.stringify(left.secondaryUrls) === JSON.stringify(right.secondaryUrls)
+    && JSON.stringify(left.parserRules) === JSON.stringify(right.parserRules);
+}
+
+// Called under the mutation lock so the config and snapshot changes commit together.
+async function commitConfigs(previous, next, fields = {}) {
+  const before = new Map(previous.map(item => [item.id, item]));
+  const keep = new Set(next.filter(item => sameCollectionSource(before.get(item.id), item)).map(item => item.id));
+  const snapshots = await getSnapshots();
+  if (Object.keys(snapshots).some(id => !keep.has(id))) {
+    fields[SNAPSHOT_KEY] = Object.fromEntries(Object.entries(snapshots).filter(([id]) => keep.has(id)));
+  }
+  await storageSet({ ...fields, [CONFIG_KEY]: next });
+}
+
 export async function saveProviderConfigs(configs) {
   return withStorageMutationLock(async () => {
     const normalized = normalizeStoredConfigs(configs);
-    await storageSet({
-      [CONFIG_KEY]: normalized,
-      ...await navigationFields(normalized)
-    });
+    await commitConfigs(await getProviderConfigs(), normalized, await navigationFields(normalized));
     return normalized;
   });
 }
@@ -244,7 +261,7 @@ export async function saveProviderConfig(provider, { adoptBookmark = false } = {
         config.id === provider.id ? mergeBuiltinConfig(defaults, provider) : config
       ));
       const normalized = normalizeStoredConfigs(next);
-      await storageSet({ [CONFIG_KEY]: normalized });
+      await commitConfigs(configs, normalized);
       return normalized.find((item) => item.id === provider.id);
     }
     const normalizedProvider = normalizeProviderConfig(provider);
@@ -253,7 +270,7 @@ export async function saveProviderConfig(provider, { adoptBookmark = false } = {
     if (index >= 0) next[index] = normalizedProvider;
     else next.push(normalizedProvider);
     const normalized = normalizeStoredConfigs(next);
-    const fields = { [CONFIG_KEY]: normalized };
+    const fields = {};
     if (adoptBookmark) {
       // Explicitly upgrading a saved site should keep its position and last visit.
       const navigation = await getNavigation(normalized);
@@ -270,7 +287,7 @@ export async function saveProviderConfig(provider, { adoptBookmark = false } = {
         fields[RECENT_VISITS_KEY] = visits;
       }
     }
-    await storageSet(fields);
+    await commitConfigs(configs, normalized, fields);
     return normalized.find((item) => item.id === normalizedProvider.id);
   });
 }
@@ -286,10 +303,7 @@ export async function importProviderConfigs(providers, options = {}) {
   return withStorageMutationLock(async () => {
     const configs = await getProviderConfigs();
     const plan = planProviderImport(configs, importedEntries, mode);
-    await storageSet({
-      [CONFIG_KEY]: plan.configs,
-      ...await navigationFields(plan.configs)
-    });
+    await commitConfigs(configs, plan.configs, await navigationFields(plan.configs));
     const result = importedEntries.map(({ config }) => plan.configs.find((item) => item.id === config.id));
     result.summary = plan.summary;
     return result;
@@ -403,29 +417,33 @@ export async function saveSnapshots(snapshotList) {
  * transaction commits. This prevents an in-flight refresh from recreating a
  * snapshot after its provider has been deleted.
  */
-export async function saveCurrentProviderSnapshot(snapshot) {
-  const [saved] = await saveCurrentProviderSnapshots([snapshot]);
+export async function saveCurrentProviderSnapshot(snapshot, source) {
+  const [saved] = await saveCurrentProviderSnapshots([snapshot], source && [source]);
   return saved;
 }
 
-export async function saveCurrentProviderSnapshots(snapshotList) {
+export async function saveCurrentProviderSnapshots(snapshotList, sources) {
   if (!Array.isArray(snapshotList) || !snapshotList.length) return [];
   return withStorageMutationLock(async () => {
     const [configs, snapshots] = await Promise.all([getProviderConfigs(), getSnapshots()]);
     const { paused, navigationOnly } = await getNavigation(configs);
     if (navigationOnly) return [];
-    const currentIds = new Set(configs.filter(config => !paused.includes(config.id)).map(config => config.id));
+    const current = new Map(configs.filter(config => config.enabled && !paused.includes(config.id)).map(config => [config.id, config]));
+    const expected = sources && new Map(sources.map(item => [item.id, item]));
     const saved = [];
+    let changed = false;
     for (const snapshot of snapshotList) {
-      if (!snapshot?.id || !currentIds.has(snapshot.id)) continue;
+      if (!snapshot?.id || !current.has(snapshot.id)) continue;
+      if (expected && !sameCollectionSource(current.get(snapshot.id), expected.get(snapshot.id))) continue;
       if (!shouldReplaceSnapshot(snapshots[snapshot.id], snapshot)) {
         saved.push(snapshots[snapshot.id]);
         continue;
       }
       snapshots[snapshot.id] = snapshot;
+      changed = true;
       saved.push(snapshot);
     }
-    if (saved.length) await storageSet({ [SNAPSHOT_KEY]: snapshots });
+    if (changed) await storageSet({ [SNAPSHOT_KEY]: snapshots });
     return saved;
   });
 }
